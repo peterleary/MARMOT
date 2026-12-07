@@ -3622,8 +3622,9 @@ j <- setdiff(names(colData(sce)), c(names(df), "cluster_id"))
 df <- cbind(df, colData(sce)[i, j, drop = FALSE])
 cat("\n\n")
 openxlsx::write.xlsx(as.data.frame(df), file = file.path(excelDir, "Median_Markers_Per_Cluster_Expression.xlsx"))
+# Every cluster in one tab, one under the other
+cat("#### All Clusters\n\n")
 individualClusterMarkerBoxplots <- setNames(lapply(levels(markerBoxplotsMeltDF[[paste0(mergeBy, knn)]]), function(i) {
-  cat("#### Cluster", i, "\n\n")
   df1 <- df[df$cluster_id == as.character(i),]
   g1 <- ggplot(df1, aes(x = antigen, y = value, fill = condition)) +
     scale_y_continuous(limits = c(0, 1), breaks = c(0.25, 0.5, 0.75, 1)) +
@@ -3653,9 +3654,11 @@ if (gimmePDFs) {
 ```
 
 ```{r, label = "report_markers_by_da_cluster", fig.width=18, fig.height=5, results = "asis"}
+# One tab for each side of each comparison, beside All Clusters, whether or not
+# it has any DA clusters
 for (i in seq_along(selectedClustersList)) {
+  cat("####", names(selectedClustersList)[[i]], "\n\n")
   if (length(selectedClustersList[[i]]) > 0) {
-    cat("####", names(selectedClustersList)[[i]], "\n\n")
     for (j in (selectedClustersList[[i]])) {
       df1 <- df[df$cluster_id == as.character(j),]
       g1 <- ggplot(df1, aes(x = antigen, y = value, fill = condition)) +
