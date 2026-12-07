@@ -585,3 +585,115 @@ test_that("markers_in_cells finds markers listed several to a cell", {
   expect_equal(markers_in_cells(c("Cluster 1", NA), valid), character(0))
 })
 
+
+# ── Audit fixes, 2026-12-07 ──────────────────────────────────────────────────
+
+test_that("add_population_to_maps: every map table gets the column, matched by cell", {
+  population <- factor(c("T", "B", "T", "dropped", "B", "T"), levels = c("T", "B", "dropped"))
+  cluster_id <- c("1", "2", "3", "4", "2", "1")
+  maps <- list(
+    UMAP = data.frame(sce_idx = 1:6, cluster_id = cluster_id, x = 0, y = 0),
+    # A subsample, in another order
+    Downsampled.UMAP = data.frame(sce_idx = c(5L, 1L, 3L), cluster_id = cluster_id[c(5, 1, 3)], x = 0, y = 0),
+    # A table saved whole, without sce_idx: matched by cluster
+    Old = data.frame(cluster_id = c("4", "1"), x = 0, y = 0),
+    Other = "not a table"
+  )
+  out <- add_population_to_maps(maps, population, cluster_id)
+  expect_identical(out$UMAP$population, population)
+  expect_equal(as.character(out$Downsampled.UMAP$population), c("B", "T", "T"))
+  # A subset drops the levels it does not hold, as its other columns do
+  expect_equal(levels(out$Downsampled.UMAP$population), c("T", "B"))
+  expect_equal(as.character(out$Old$population), c("dropped", "T"))
+  expect_identical(out$Other, "not a table")
+})
+
+test_that("add_population_to_maps: relabelling from population then reaches the maps", {
+  sce <- make_mock_sce()
+  sce$population <- factor(ifelse(sce$cluster_id %in% c("c1", "c2"), "T cells", "B cells"))
+  maps <- list(All = data.frame(sce_idx = seq_len(ncol(sce)), cluster_id = sce$cluster_id, x = 0, y = 0))
+  tbl <- data.frame(relabelled_clusters = c("Lymphoid T", "Lymphoid B"), colours = c("red", "blue"),
+                    row.names = c("T cells", "B cells"), stringsAsFactors = FALSE)
+  # Without the column the map table is skipped and keeps its old names
+  before <- apply_relabelling_pure(sce, maps, list(), tbl, source_column = "population")
+  expect_false("relabelled_clusters" %in% names(before$umapDFList$All))
+  maps <- add_population_to_maps(maps, sce$population, sce$cluster_id)
+  after <- apply_relabelling_pure(sce, maps, list(), tbl, source_column = "population")
+  expect_equal(as.character(after$umapDFList$All$relabelled_clusters), as.character(after$sce$relabelled_clusters))
+})
+
+test_that("imported_label_table: names stay text, so a newly typed name is kept", {
+  df <- data.frame(original = c("1", "2", "10"), relabelled_clusters = c("T", "B", "T"),
+                   colours = c("#FF0000", "#00FF00", "#0000FF"), cells = c(5, 6, 7))
+  got <- imported_label_table(df, clusters = c("1", "2", "10", "2"))
+  expect_null(got$problem)
+  expect_type(got$table$relabelled_clusters, "character")
+  expect_type(got$table$colours, "character")
+  expect_equal(rownames(got$table), c("1", "2", "10"))
+  expect_equal(names(got$table), c("relabelled_clusters", "colours", "cells"))
+  # What DT does with an edit: the new name must survive
+  expect_equal(DT:::coerceValue("NK cells", got$table$relabelled_clusters), "NK cells")
+})
+
+test_that("imported_label_table: names that look like numbers are read as text", {
+  df <- data.frame(original = c(1, 2), relabelled_clusters = c(1, 2), colours = c("red", "blue"))
+  got <- imported_label_table(df, clusters = factor(c("1", "2")))
+  expect_equal(got$table$relabelled_clusters, c("1", "2"))
+  expect_equal(rownames(got$table), c("1", "2"))
+})
+
+test_that("imported_label_table: a file that cannot be used gives a message and no table", {
+  full <- data.frame(original = c("1", "2"), relabelled_clusters = c("T", "B"), colours = c("red", "blue"))
+  no_colours <- imported_label_table(full[, c("original", "relabelled_clusters")], c("1", "2"))
+  expect_null(no_colours$table)
+  expect_match(no_colours$problem, "no 'colours' column")
+  expect_match(imported_label_table(full[, "colours", drop = FALSE], c("1", "2"))$problem,
+               "no 'original', 'relabelled_clusters' columns")
+  missing <- imported_label_table(full, c("1", "2", "3"), "cluster_id")
+  expect_null(missing$table)
+  expect_match(missing$problem, "missing clusters present in 'cluster_id': 3")
+  expect_match(imported_label_table(rbind(full, full), c("1", "2"))$problem, "repeated")
+})
+
+test_that("da_filter_cells: keeps the DA clusters' cells, by mode", {
+  cl <- factor(c("1", "2", "3", "2", "4"))
+  da <- list(up = "2", down = c("3", "9"))
+  expect_equal(da_filter_cells(cl, da, "All")$keep, c(FALSE, TRUE, TRUE, TRUE, FALSE))
+  expect_equal(da_filter_cells(cl, da, "Up only")$keep, c(FALSE, TRUE, FALSE, TRUE, FALSE))
+  expect_equal(da_filter_cells(cl, da, "Down only")$keep, c(FALSE, FALSE, TRUE, FALSE, FALSE))
+  expect_null(da_filter_cells(cl, da, "All")$problem)
+})
+
+test_that("da_filter_cells: a filter that leaves nothing says so and keeps no cells", {
+  cl <- c("1", "2")
+  none <- da_filter_cells(cl, list(up = character(0), down = character(0)), "All")
+  expect_null(none$keep)
+  expect_match(none$problem, "no DA clusters in this contrast")
+  expect_match(da_filter_cells(cl, list(up = character(0), down = "2"), "Up only")$problem, "no up DA clusters")
+  # DA clusters exist, but none of the cells left is in them
+  gone <- da_filter_cells(cl, list(up = "7", down = character(0)), "All")
+  expect_null(gone$keep)
+  expect_match(gone$problem, "None of the cells left")
+  # No cells at all
+  expect_match(da_filter_cells(character(0), list(up = "7", down = character(0)), "All")$problem, "None of the cells left")
+  # Results without contrasts
+  expect_match(da_filter_cells(cl, NULL, "All")$problem, "no contrasts")
+})
+
+test_that("dads_missing_message: points at the result type that exists", {
+  expect_equal(dads_missing_message("DA Table", "A over B Merged"),
+    "There is no DA Table for 'A over B Merged'. Entries ending in 'Merged' have DS results only; try 'DS Table'.")
+  expect_match(dads_missing_message("DA Heatmap", "X"), "try 'DS Heatmap'")
+  expect_match(dads_missing_message("DS Heatmap", "X"), "Try 'DA Heatmap', or another entry")
+})
+
+test_that("median_by_sample: samples x markers, with one sample or one marker too", {
+  m <- matrix(c(1, 2, 3, 4, 10, 20, 30, 40), nrow = 2, byrow = TRUE,
+              dimnames = list(c("CD3", "CD4"), NULL))
+  two <- median_by_sample(m, c("s1", "s1", "s2", "s2"))
+  expect_equal(two, matrix(c(1.5, 3.5, 15, 35), nrow = 2, dimnames = list(c("s1", "s2"), c("CD3", "CD4"))))
+  one <- median_by_sample(m, factor(rep("s1", 4), levels = c("s1", "unused")))
+  expect_equal(one, matrix(c(2.5, 25), nrow = 1, dimnames = list("s1", c("CD3", "CD4"))))
+  expect_equal(names(as.data.frame(one)), c("CD3", "CD4"))
+  expect_equal(dim(median_by_sample(m[1, , drop = FALSE], c("s1", "s1", "s2", "s2"))), c(2L, 1L))
+})

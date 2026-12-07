@@ -125,6 +125,9 @@ observe({
     if (!is.null(rec)) {
       lp <- labelled_population_column(files$sce$cluster_id, rec, files$coloursList$cluster_id)
       files$sce$population <- lp$population
+      # The map tables were built before this column existed: add it to each,
+      # so the maps can be coloured, split and relabelled by population too
+      files$umapDFList <- add_population_to_maps(files$umapDFList, lp$population, files$sce$cluster_id)
       if (!is.null(lp$colours)) files$coloursList$population <- lp$colours
       message("Labelled populations: ", nlevels(lp$population), " (from ", basename(dataDir), "/labelled_populations.json)")
     }

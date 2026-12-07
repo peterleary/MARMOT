@@ -329,7 +329,7 @@ build_da_heatmap_inputs <- function(sce, k, assay = "exprs",
 # nudged apart at random, sit in the same place on every run. The session's
 # own random numbers are left as they were.
 pdf_lapply <- function(X, FUN) {
-  one <- function(x) { set.seed(2); FUN(x) }
+  one <- function(x) { set.seed(2); FUN(x); TRUE }
   if (.Platform$OS.type == "unix" && nCores > 1) {
     done <- parallel::mclapply(X, one, mc.cores = nCores)
   } else {
@@ -339,6 +339,11 @@ pdf_lapply <- function(X, FUN) {
   }
   failed <- vapply(done, inherits, logical(1), what = "try-error")
   if (any(failed)) stop("❌ A PDF could not be written: ", as.character(done[[which(failed)[1]]]))
+  # A helper that was stopped part-way (usually for want of memory) hands back
+  # nothing at all, and its PDF is missing or cut short
+  lost <- !vapply(done, isTRUE, logical(1))
+  if (any(lost)) stop("❌ ", sum(lost), " of ", length(done), " PDF files could not be written. The helper writing them ",
+                      "was stopped, most likely because the computer ran out of memory. Try again with fewer cores (nCores).")
   invisible(NULL)
 }
 
@@ -711,8 +716,8 @@ markerType <- setNames(tolower(trimws(smd$`Marker Type`[mt_mask])), smd[[include
 
 # Define feature type from marker type
 featureType <- if ("Marker Type" %in% names(smd)) {
-  types <- na.omit(smd$`Marker Type`)
-  if ("type" %in% types) "type" else NULL
+  # markerType, so that "Type" with a capital counts here as it does everywhere else
+  if ("type" %in% markerType) "type" else NULL
 } else {
   warning("Metadata has no 'Marker Type' column \u2014 all markers will be used for clustering and DR.")
   NULL
@@ -789,6 +794,12 @@ contrastsToTest <- as.character(contrastsToTest)
 contrastsToTestS <- paste(contrastsToTest, collapse = ",")
 cTTForPlots <- contrastsToTest
 
+# The main k has to be one of the k values tried
+if (!knn %in% kValuesIWant) {
+  stop("❌ 'knn' is ", knn, ", but 'kValuesIWant' holds ", paste(kValuesIWant, collapse = ", "),
+       ". The main k (knn) has to be one of the k values in kValuesIWant.")
+}
+
 # Subsampling settings: how many cells per sample to show in UMAPs etc., given
 # per condition on the same row as its entry in 'Conditions Order'. An entry is
 # a number or simple arithmetic such as 12000/6. Leave the whole column blank
@@ -819,6 +830,23 @@ conditions <- c("condition", setdiff(names(md), c("file_name", "sample_id", "con
 # Exclude samples if specified
 if (!is.null(excludeTheseSamples)) {
   md <- md[!md$sample_id %in% excludeTheseSamples, ]
+}
+
+# Extra columns of 'File Data' are used by name all through the report, and
+# every sample needs a value in each. Both are checked here, before any heavy
+# work, because either one otherwise stops the report after the whole analysis.
+oddNames <- conditions[conditions != make.names(conditions)]
+if (length(oddNames)) {
+  stop("❌ These extra columns in 'File Data' have names the marmots cannot use: ",
+       paste0("'", oddNames, "'", collapse = ", "), ". A column name may hold letters, numbers, dots and ",
+       "underscores, and starts with a letter (for example 'Time_point' in place of 'Time point'). Please rename them.")
+}
+for (con in setdiff(conditions, "condition")) {
+  gaps <- is.na(md[[con]]) | !nzchar(trimws(as.character(md[[con]])))
+  if (any(gaps)) {
+    stop("❌ The '", con, "' column in 'File Data' is blank for: ", paste(md$sample_id[gaps], collapse = ", "),
+         ". Please fill it in for every sample, or delete the column.")
+  }
 }
 
 # Sort again by condition
@@ -1614,6 +1642,10 @@ if (homogeneousPanel) {
   warning("⚠️  Unknown value for `markersToClusterBy`, falling back to all markers.")
   featuresToCluster <- panel$marker_name
 }
+if (length(featuresToCluster) < 2) {
+  stop("❌ Clustering needs at least two markers, and 'markersToClusterBy' (", markersToClusterBy, ") leaves ",
+       length(featuresToCluster), ". Give more markers that type in 'Marker Type', or set markersToClusterBy to all.")
+}
 
 if(quantileNormaliseAll) {
   assay(sce, "exprs") <- assay(sce, "exprsQuantNorm")
@@ -1827,6 +1859,10 @@ if (homogeneousPanel) {
   featuresToUmap <- panel$marker_name[panel$marker_class == "state"]
 } else {
   featuresToUmap <- panel$marker_name
+}
+if (length(featuresToUmap) < 2) {
+  stop("❌ The maps need at least two markers, and 'markersToDimRedBy' (", markersToDimRedBy, ") leaves ",
+       length(featuresToUmap), ". Give more markers that type in 'Marker Type', or set markersToDimRedBy to all.")
 }
 
 # ── Diagnostic: clustering shape (labels are just "1".."N" — safe) ────────
@@ -2126,15 +2162,17 @@ umapDFList$Downsampled <- umapDFList[[paste0("Downsampled.", dimRedMethodToUse)]
 
 message("🎨 Assigning colours to clusters...")
 
-# Base cluster_id colours
-cluster_levels <- levels(factor(umapDFList$All$cluster_id))
+# Base cluster_id colours. The clusters are taken from every cell, not only
+# the cells shown on the maps, so a small cluster with no cell on the maps
+# still gets a colour of its own in the heatmaps and bar plots.
+cluster_levels <- levels(factor(sce$cluster_id))
 coloursList[["cluster_id"]] <- setNames(catalystCols[seq_along(cluster_levels)], cluster_levels)
 
 # Add colours for each k-based clustering
 for (k in kValuesIWant) {
   colname <- paste0(mergeBy, k)
-  if (colname %in% names(umapDFList$All)) {
-    cluster_levels_k <- levels(factor(umapDFList$All[[colname]]))
+  if (colname %in% names(colData(sce))) {
+    cluster_levels_k <- levels(factor(sce[[colname]]))
     coloursList[[colname]] <- setNames(catalystCols[seq_along(cluster_levels_k)], cluster_levels_k)
   }
 }
@@ -2170,6 +2208,15 @@ if (useBatch) {
 } else {
   design <- model.matrix(~0 + conditionToTest, data = ei)
   colnames(design) <- gsub("conditionToTest", "", colnames(design))
+}
+
+# The tests measure how much samples of the same condition differ from each
+# other, so there have to be more samples than terms in the model.
+if (length(contrastsToTest) && nrow(ei) <= ncol(design)) {
+  stop("❌ There are too few samples to compare conditions: ", nrow(ei), " samples for ", ncol(design),
+       if (useBatch) " conditions and batches" else " conditions",
+       ". At least one condition needs two or more samples. Add samples, or leave ",
+       "'Conditions To Test' blank to get the report without the comparisons.")
 }
 
 # ───────────────────────────────────────────────────────
@@ -2813,11 +2860,13 @@ cat("\n\n")
 ### Pseudo-bulk MDS Plots
 
 ```{r, label = "report_qc_mds_build", include = FALSE}
-mdsList <- setNames(lapply(conditions, function(x) {
+# An MDS plot places samples by how far apart they are, which takes three or more
+mdsConditions <- if (nlevels(droplevels(sce$sample_id)) >= 3) conditions else character(0)
+mdsList <- setNames(lapply(mdsConditions, function(x) {
   mds1 <- CATALYST::pbMDS(x = sce, color_by = x, size_by = TRUE, features = featureType)
   mds1 <- mds1 + scale_colour_manual(values = coloursList[[x]], labels = MARMOT::greek_label) + theme_prism(base_size = 16) + theme(panel.grid = element_blank())
   mds1
-}), conditions)
+}), mdsConditions)
 ```
 
 :::::::: {.panel-tabset}
@@ -2828,6 +2877,7 @@ invisible(lapply(names(mdsList), function(x) {
   print(mdsList[[x]])
   cat("\n\n")
 }))
+if (!length(mdsList)) cat("#### condition \n\nAn MDS plot needs at least three samples, so there is none for this run.\n\n")
 ```
 
 ::::::::
@@ -2951,6 +3001,11 @@ cat(":::\n\n")
 numbersOfClustersPerKnn <- setNames(lapply(paste0(mergeBy, kValuesIWant), function(x) {
   gtools::mixedsort(levels(sce[[x]]))
 }), paste0(mergeBy, kValuesIWant))
+
+# CATALYST's heatmaps hand out the cluster colours by position, to the clusters
+# in its own order (1, 10, 11, 2, ...). So the colours are given to it in that
+# order, and every cluster keeps the colour it has on the maps.
+clusterPalForCATALYST <- unname(coloursList[[paste0(mergeBy, knn)]][levels(cluster_ids(sce, clusteringMethodToUse))])
 ```
 
 ```{r, label = "report_clusters_tree", fig.height = ceiling(length(kValuesIWant)*3), fig.width = ceiling(max(lengths(numbersOfClustersPerKnn))/2.5)}
@@ -3090,7 +3145,7 @@ if("type" %in% markerType && "state" %in% markerType) {
     perc = TRUE,
     col_clust = FALSE,
     hm_pal = hmPalToUse,
-    k_pal = coloursList[[paste0(mergeBy, knn)]]
+    k_pal = clusterPalForCATALYST
     )
   pET <- MARMOT::greek_heatmap(pET, markerDisplay)
   heatmapsList[["Type"]] <- pET
@@ -3127,7 +3182,7 @@ if("type" %in% markerType && "state" %in% markerType) {
     perc = TRUE, 
     col_clust = FALSE, 
     hm_pal = hmPalToUse,
-    k_pal = coloursList[[paste0(mergeBy, knn)]]
+    k_pal = clusterPalForCATALYST
     )
   pES <- MARMOT::greek_heatmap(pES, markerDisplay)
   heatmapsList[["State"]] <- pES
@@ -3172,7 +3227,7 @@ if (gimmePDFs) {
 ##### All Markers
 
 ```{r, label = "report_clusters_heatmap_all_markers", fig.cap = "Median scaled expression of every marker in each cluster. The bars on the right show each cluster's share of all cells.", fig.height=max(6, ceiling(length(numbersOfClusters)/2.5)), fig.width=max(10, ceiling(length(useMarkers)/2))}
-exH <- plotExprHeatmap(x = sce, features = NULL, by = "cluster_id", k = clusteringMethodToUse, bars = TRUE, perc = TRUE, col_clust = FALSE, hm_pal = hmPalToUse, k_pal = coloursList[[paste0(mergeBy, knn)]])
+exH <- plotExprHeatmap(x = sce, features = NULL, by = "cluster_id", k = clusteringMethodToUse, bars = TRUE, perc = TRUE, col_clust = FALSE, hm_pal = hmPalToUse, k_pal = clusterPalForCATALYST)
 exH <- MARMOT::greek_heatmap(exH, markerDisplay)
 ComplexHeatmap::draw(exH, merge_legend = TRUE)
 ```
@@ -3212,7 +3267,7 @@ if (gimmePDFs) {
     width = max(10, ceiling(length(useMarkers)/2)),
     height = max(6, ceiling(length(numbersOfClusters)/2.5)), bg = "transparent"
     )
-  ComplexHeatmap::draw(MARMOT::greek_heatmap(plotExprHeatmap(x = sce, features = NULL, by = "cluster_id", k = clusteringMethodToUse, bars = TRUE, perc = TRUE, col_clust = FALSE, hm_pal = hmPalToUse, k_pal = coloursList[[paste0(mergeBy, knn)]]), markerDisplay), merge_legend = TRUE)
+  ComplexHeatmap::draw(MARMOT::greek_heatmap(plotExprHeatmap(x = sce, features = NULL, by = "cluster_id", k = clusteringMethodToUse, bars = TRUE, perc = TRUE, col_clust = FALSE, hm_pal = hmPalToUse, k_pal = clusterPalForCATALYST), markerDisplay), merge_legend = TRUE)
   dev.off()
 }
 ```
@@ -3232,7 +3287,7 @@ pFH <- plotFreqHeatmap(
   bars = TRUE,
   perc = TRUE,
   hm_pal = hmPalToUse,
-  k_pal = coloursList[[paste0(mergeBy, knn)]]
+  k_pal = clusterPalForCATALYST
   )
 pFH <- apply_anno_colours(pFH, conditions, coloursList)
 pFH <- MARMOT::greek_heatmap(pFH, markerDisplay)
@@ -3402,16 +3457,19 @@ fq.z <- as.matrix(unclass(fq))
 clusterBoxPlotsDF <- CATALYST:::.z_normalize(asin(sqrt(fq.z)))
 clusterBoxPlotsDF <- as.data.frame(t(clusterBoxPlotsDF))
 clusterBoxPlotsDF <- tibble::rownames_to_column(clusterBoxPlotsDF, "sample_id") |> dplyr::left_join(md)
-clusterBoxPlotsDFMelt <- melt(clusterBoxPlotsDF)
+# Only the cluster columns are measurements: a numeric File Data column (an
+# age, a day) must not stretch the y-axis
+clusterBoxPlotsDFMelt <- melt(clusterBoxPlotsDF, id.vars = setdiff(names(clusterBoxPlotsDF), rownames(fq)))
 
 ctsList <- lapply(names(daList), function(da) { strsplit(da, " over ")[[1]] }) |> setNames(names(daList))
 
 clusterPvalues <- lapply(levels(kids), function(k) {
+  if (!length(ctsList)) return(NULL)   # no contrasts were tested: boxplots without brackets
   pvals <- lapply(names(daList), function(da) { daList[[da]]$p_adj[daList[[da]]$cluster_id == k] }) |> setNames(names(daList)) |> unlist()
   if(any(is.na(pvals))) {pvals[is.na(pvals)] <- 1}
   y_max <- max(clusterBoxPlotsDFMelt$value)
   spacing <- (y_max - min(clusterBoxPlotsDFMelt$value)) * 0.2
-  y_positions <- y_max + (1:length(ctsList)) * spacing
+  y_positions <- y_max + seq_along(ctsList) * spacing
   pval_df <- data.frame(
     group1 = sapply(ctsList, `[`, 1),
     group2 = sapply(ctsList, `[`, 2),
@@ -3422,7 +3480,7 @@ clusterPvalues <- lapply(levels(kids), function(k) {
   
   pval_df
 }) |> setNames(levels(kids))
-maxY <- lapply(seq_along(clusterPvalues), function(i) {clusterPvalues[[i]]$y.position}) |> unlist() |> max()
+maxY <- max(c(clusterBoxPlotsDFMelt$value, unlist(lapply(clusterPvalues, function(p) p$y.position))))
 
 clusterBoxplotList <- lapply(levels(kids), function(k) {
   ctp <- as.character(k)
@@ -3433,7 +3491,7 @@ clusterBoxplotList <- lapply(levels(kids), function(k) {
     geom_beeswarm(aes(fill = condition), pch = 21, size = 3, stroke = 0.3, cex = 2, corral = "random", corral.width = 0.9) +
     scale_fill_manual(values = coloursList$condition, labels = MARMOT::greek_label) +
     scale_x_discrete(labels = MARMOT::greek_label) +
-    stat_pvalue_manual(clusterPvalues[[ctp]], label = "p.signif", tip.length = 0, hide.ns = TRUE, label.size = 9, bracket.size = 0.8, bracket.shorten = 0.1, bracket.nudge.y = -0.1) +
+    (if (length(ctsList)) stat_pvalue_manual(clusterPvalues[[ctp]], label = "p.signif", tip.length = 0, hide.ns = TRUE, label.size = 9, bracket.size = 0.8, bracket.shorten = 0.1, bracket.nudge.y = -0.1)) +
     theme_prism(axis_text_angle = 45) +
     ggtitle(paste("Cluster", ctp)) +
     theme(legend.position = "hide", axis.title = element_blank())
@@ -3466,12 +3524,8 @@ cluster_boxplot_pvalues_export <- dplyr::bind_rows(
   clusterPvalues,
   .id = "cluster_id"
 ) |>
-  dplyr::select(
-    cluster_id,
-    group1,
-    group2,
-    p,
-    p.signif
+  dplyr::select(   # any_of: with no contrasts tested, this table is empty
+    dplyr::any_of(c("cluster_id", "group1", "group2", "p", "p.signif"))
   )
 
 # Export both tables into one Excel file with two sheets
@@ -3503,11 +3557,12 @@ openxlsx::write.xlsx(as.data.frame(medianScaledDF), file = file.path(excelDir, "
 
 ```{r, label = "report_markers_boxplots", fig.cap = "Median expression of each marker per sample, by condition. The p-values come from the differential state test with all clusters merged.", fig.height = heightToPlot*0.7, fig.width = widthToPlot}
 markerPvalues <- lapply(useMarkers, function(marker) {
+  if (!length(ctsList)) return(NULL)   # no contrasts were tested: boxplots without brackets
   pvals <- lapply(names(dsList)[grep("Merged", names(dsList))], function(ds) { dsList[[ds]]$tbl_DS$p_adj[dsList[[ds]]$tbl_DS$marker_id == marker] }) |> setNames(names(dsList)[grep("Merged", names(dsList))]) |> unlist()
   if(length(pvals) == 0) {pvals <- 1}
   y_max <- max(markerBoxplotsMeltDF$value)
   spacing <- (y_max - min(markerBoxplotsMeltDF$value)) * 0.1
-  y_positions <- y_max + (1:length(ctsList)) * spacing
+  y_positions <- y_max + seq_along(ctsList) * spacing
   pval_df <- data.frame(
     group1 = sapply(ctsList, `[`, 1),
     group2 = sapply(ctsList, `[`, 2),
@@ -3517,7 +3572,7 @@ markerPvalues <- lapply(useMarkers, function(marker) {
   pval_df <- add_significance(pval_df, p.col = "p", output.col = "p.signif")
   pval_df
 }) |> setNames(useMarkers)
-maxY <- lapply(seq_along(markerPvalues), function(i) {markerPvalues[[i]]$y.position}) |> unlist() |> max()
+maxY <- max(c(markerBoxplotsMeltDF$value, unlist(lapply(markerPvalues, function(p) p$y.position))))
 
 markerBoxplotList <- lapply(useMarkers, function(marker) {
   ggplot(medianScaledDF, aes(x = .data[["condition"]], y = .data[[marker]])) + 
@@ -3527,7 +3582,7 @@ markerBoxplotList <- lapply(useMarkers, function(marker) {
     geom_beeswarm(aes(fill = condition), pch = 21, size = 3, stroke = 0.3, cex = 2, corral = "random", corral.width = 0.9) +
     scale_fill_manual(values = coloursList$condition, labels = MARMOT::greek_label) +
     scale_x_discrete(labels = MARMOT::greek_label) +
-    stat_pvalue_manual(markerPvalues[[marker]], label = "p.signif", tip.length = 0, hide.ns = TRUE, label.size = 9, bracket.size = 0.8, bracket.shorten = 0.1, bracket.nudge.y = -0.1) +
+    (if (length(ctsList)) stat_pvalue_manual(markerPvalues[[marker]], label = "p.signif", tip.length = 0, hide.ns = TRUE, label.size = 9, bracket.size = 0.8, bracket.shorten = 0.1, bracket.nudge.y = -0.1)) +
     theme_prism(axis_text_angle = 45) +
     ggtitle(MARMOT::marker_label(marker, markerDisplay, bold = TRUE)) +
     theme(legend.position = "hide", axis.title = element_blank())
@@ -3548,6 +3603,11 @@ ms <- CATALYST:::.agg(sce, by, "median", "exprsQuantNorm")
 
 df <- melt(ms, varnames = c("antigen", by[length(by)]))
 names(df)[ncol(df)] <- "cluster_id"
+# A sample with no cell in a cluster has no median there. CATALYST fills in 0,
+# which would sit in the boxplot and the Excel file as a real measurement, so
+# those rows are left out.
+cellsPerClusterSample <- table(sce$cluster_id, sce$sample_id)
+df <- df[cellsPerClusterSample[cbind(as.character(df$cluster_id), as.character(df$sample_id))] > 0, ]
 i <- match(df$sample_id, sce$sample_id)
 j <- setdiff(names(colData(sce)), c(names(df), "cluster_id"))
 df <- cbind(df, colData(sce)[i, j, drop = FALSE])
@@ -3655,7 +3715,7 @@ if (!is.null(drCellPerCondition)) {
 ```{r, label = "report_dr_all_cells", fig.height=6, fig.width=7, results = 'asis'}
 if (!is.null(drCellPerCondition)) {
   cat("#### Clusters: All Cells \n\n")
-  cat("Since you clustered on all available cells (after initial downsampling), here is a DR plot of all available cells. All subsequent DR plots are subset from this main DR plot.\n\n")
+  cat("Clustering used every cell (after any downsampling). This map shows the cells listed above, coloured by cluster, and every map that follows is drawn from these same cells.\n\n")
   dr0 <- plotUMAPNice(df = umapDFList$All, colour_by = "cluster_id", show_density = FALSE, alpha = 0.9, show_cluster_labels = TRUE, show_grids = FALSE, text_size = 14) +
     guides(colour = guide_legend(override.aes = list(size = dr_legend_dot, alpha = 1)))
   dr0

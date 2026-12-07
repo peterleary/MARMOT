@@ -529,10 +529,10 @@ analysisPlotReactive <- reactive({
         expr_df            <- data.frame(t(expr_mat), check.names = FALSE)
         expr_df$cluster_id <- as.character(SummarizedExperiment::colData(sce)$cluster_id)
 
-        # Downsample for performance
+        # Downsample for performance: the same cells every time
         max_cells <- as.numeric(input$analysisMarkerPairMaxCells %||% 20000)
         if (nrow(expr_df) > max_cells) {
-          expr_df <- expr_df[sample(nrow(expr_df), max_cells), ]
+          expr_df <- expr_df[with_fixed_seed(2L, sample(nrow(expr_df), max_cells)), ]
         }
 
         # Compute cluster medians for labels
@@ -780,12 +780,8 @@ analysisPlotReactive <- reactive({
         expr_mat <- as.matrix(SummarizedExperiment::assay(sce, assay_name))
         sample_ids <- cd$sample_id
 
-        # Median per marker per sample
-        median_per_sample <- t(apply(expr_mat, 1, function(x) {
-          tapply(x, sample_ids, median, na.rm = TRUE)
-        }))
-
-        median_df <- as.data.frame(t(median_per_sample))
+        # Median per marker per sample: one row per sample, even with one sample
+        median_df <- as.data.frame(median_by_sample(expr_mat, sample_ids))
         median_df <- tibble::rownames_to_column(median_df, "sample_id")
 
         # Join with sample metadata for condition grouping

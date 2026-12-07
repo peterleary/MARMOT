@@ -267,6 +267,11 @@ observeEvent(input$applyRelabelling, {
   new_colours <- result$coloursList[["relabelled_clusters"]]
   colourPaletteList[["relabelled_clusters"]] <- new_colours
 
+  # The split columns in use, read before the freeze: a frozen input cannot
+  # be read, and reading one stopped this observer before it had finished
+  split_dr <- input$umapColumnToSplit
+  split_fp <- input$fpColumnToSplit
+
   # Freeze inputs to prevent intermediate invalidations during batch update
   freezeReactiveValue(input, "umapColourPalette")
   freezeReactiveValue(input, "umapColumnToPlot")
@@ -286,9 +291,9 @@ observeEvent(input$applyRelabelling, {
   updateSelectInput(session, "fpColumnToPlot",
     choices = c("None", colsThatCanBePlot), selected = "relabelled_clusters")
   updateSelectInput(session, "umapColumnToSplit",
-    choices = c("None", colsThatCanBePlot), selected = input$umapColumnToSplit)
+    choices = c("None", colsThatCanBePlot), selected = split_dr)
   updateSelectInput(session, "fpColumnToSplit",
-    choices = c("None", colsThatCanBePlot), selected = input$fpColumnToSplit)
+    choices = c("None", colsThatCanBePlot), selected = split_fp)
 
   showNotification("Relabelling applied successfully.", type = "message", duration = 4)
 })
@@ -331,27 +336,19 @@ observeEvent(input$importFile, {
   req(input$importFile, inputDataReactive$Results)
 
   tryCatch({
-    imported_df <- openxlsx::read.xlsx(
-      input$importFile$datapath, colNames = TRUE
-    )
-    imported_df <- imported_df |>
-      data.frame(check.names = FALSE) |>
-      tibble::column_to_rownames("original")
-
-    # Validate: every cluster in the active column must be in the imported file
+    # Checked before anything is assigned: a file that cannot be used leaves
+    # the table as it was. It needs the Name and Colour columns, and every
+    # cluster in the active column.
     active_col <- relabelStorageReactive$activeColumn %||% "cluster_id"
-    sce_clusters <- unique(as.character(
-      SummarizedExperiment::colData(inputDataReactive$Results$sce)[[active_col]]
-    ))
-    missing_in_import <- setdiff(sce_clusters, rownames(imported_df))
-    if (length(missing_in_import) > 0) {
+    imported <- imported_label_table(
+      openxlsx::read.xlsx(input$importFile$datapath, colNames = TRUE),
+      SummarizedExperiment::colData(inputDataReactive$Results$sce)[[active_col]],
+      active_col
+    )
+    if (!is.null(imported$problem)) {
       shinyalert::shinyalert(
         title               = "The marmots say no",
-        text                = paste0(
-          "The uploaded file is missing clusters present in '", active_col,
-          "': ", paste(missing_in_import, collapse = ", "),
-          ". Are you sure it belongs to this study?"
-        ),
+        text                = imported$problem,
         closeOnEsc          = TRUE,
         closeOnClickOutside = TRUE,
         showCancelButton    = TRUE,
@@ -360,10 +357,8 @@ observeEvent(input$importFile, {
       return(invisible())
     }
 
-    imported_df$relabelled_clusters <- factor(
-      imported_df$relabelled_clusters,
-      levels = unique(gtools::mixedsort(as.character(imported_df$relabelled_clusters)))
-    )
+    # The names stay text (not a factor), so a name typed in afterwards is kept
+    imported_df <- imported$table
     clusterTableReactive$table <- imported_df
 
     # Persist into storage

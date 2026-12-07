@@ -410,6 +410,7 @@ fp_inputs <- fp_inputs_raw |> debounce(feature_debounce_ms)
 # ── 6. Clear plot on type change ────────────────────────────────────────────
 observeEvent(input$featurePlotType, {
   featurePlotReactive$fp <- NULL
+  featurePlotReactive$message <- NULL
   featurePlotReactive$needs_arrange <- FALSE
   featurePlotReactive$ncol <- 1
 })
@@ -431,6 +432,17 @@ observeEvent(
       plot_type <- input$featurePlotType %||% "Feature Plot"
       fpFeaturesToPlot <- genesReactive$genes
 
+      # When there is nothing to draw, the old plot is cleared and the box
+      # says why (see output$umapFeaturePlotOutput): never a stale plot, and
+      # never every cell with a filter still ticked
+      featurePlotReactive$message <- NULL
+      nothing_to_draw <- function(why) {
+        featurePlotReactive$fp <- NULL
+        featurePlotReactive$needs_arrange <- FALSE
+        featurePlotReactive$message <- why
+        invisible(NULL)
+      }
+
       req(length(fpFeaturesToPlot) > 0)
 
       sce <- inputDataReactive$Results$sce
@@ -447,6 +459,13 @@ observeEvent(
       fpColumnToSplit <- if (is.null(input$fpColumnToSplit) ||
         input$fpColumnToSplit == "None") NULL else input$fpColumnToSplit
 
+      # These plots draw one shape per group, so they need a column to group by
+      if (is.null(fpColumnToPlot) &&
+          plot_type %in% c("Violin Plot", "Dot Plot", "Ridge Plot", "Heatmap per cell")) {
+        return(nothing_to_draw(paste0("A ", plot_type, " needs groups. ",
+          "Choose a column in 'Select a column to plot by' (it is set to 'None').")))
+      }
+
       # ── Resolve DR data frame ──────────────────────────────────────────
       umapDF <- dr_map_frame(inputDataReactive$Results$umapDFList, input$fpDRToPlot)
 
@@ -454,7 +473,12 @@ observeEvent(
       subsetMode <- input$fpSubsetMode %||% "None"
       if (subsetMode != "None") {
         subsetIds <- inputDataReactive$Results[["subsetCellIds"]]
-        if (!is.null(subsetIds) && length(subsetIds) > 0) {
+        # NULL: no subset has been made yet. Empty: every group is set to 0
+        if (!is.null(subsetIds) && length(subsetIds) == 0) {
+          return(nothing_to_draw(paste("The subset leaves no cells. Raise a group's number in the 'Subset' tab,",
+            "or set 'Subset mode' to 'None'.")))
+        }
+        if (!is.null(subsetIds)) {
           # Subset umapDF via sce_idx if available
           if (!is.null(umapDF) && "sce_idx" %in% colnames(umapDF)) {
             keep_idx <- which(
@@ -472,7 +496,10 @@ observeEvent(
       if (!is.null(fpColumnToPlot) && fpColumnToPlot %in% names(SummarizedExperiment::colData(sce)) &&
           !is.null(input$plotByKeepBucket)) {
         lv <- bucket_levels(sce[[fpColumnToPlot]], input$plotByKeepBucket, input$plotByExcludeBucket)
-        req(length(lv) > 0)
+        if (length(lv) == 0) {
+          return(nothing_to_draw(paste("Every 'Plot by' group is excluded.",
+            "Drag at least one back into 'Include these groups' (Layout tab).")))
+        }
         if (!is.null(umapDF) && fpColumnToPlot %in% colnames(umapDF)) {
           umapDF <- umapDF[as.character(umapDF[[fpColumnToPlot]]) %in% lv, ]
           umapDF[[fpColumnToPlot]] <- factor(as.character(umapDF[[fpColumnToPlot]]), levels = lv)
@@ -485,45 +512,46 @@ observeEvent(
       if (!is.null(fpColumnToSplit) && fpColumnToSplit %in% names(SummarizedExperiment::colData(sce)) &&
           !is.null(input$splitByKeepBucket)) {
         lv <- bucket_levels(sce[[fpColumnToSplit]], input$splitByKeepBucket, input$splitByExcludeBucket)
-        req(length(lv) > 0)
+        if (length(lv) == 0) {
+          return(nothing_to_draw(paste("Every 'Split by' group is excluded.",
+            "Drag at least one back into 'Include these groups' (Layout tab).")))
+        }
         if (!is.null(umapDF) && fpColumnToSplit %in% colnames(umapDF)) {
           umapDF <- umapDF[as.character(umapDF[[fpColumnToSplit]]) %in% lv, ]
           umapDF[[fpColumnToSplit]] <- factor(as.character(umapDF[[fpColumnToSplit]]), levels = lv)
         }
         sce <- sce[, as.character(sce[[fpColumnToSplit]]) %in% lv]
+        # In the order chosen, as in the map table (Violin and Ridge plots
+        # read the split from here)
+        sce[[fpColumnToSplit]] <- factor(as.character(sce[[fpColumnToSplit]]), levels = lv)
       }
 
       # ── DA cluster filtering ───────────────────────────────────────────
       da_mode  <- input$fpDAFilter %||% "None"
       contrast <- input$fpContrast %||% "None"
-      if (da_mode != "None" && contrast != "None") {
-        # Looked up by name, never by position (see get_da_clusters)
-        da <- get_da_clusters(
+      if (da_mode != "None") {
+        # Looked up by name, never by position (see get_da_clusters). Results
+        # without contrasts offer only "None": there is nothing to look in.
+        da <- if (contrast == "None") NULL else get_da_clusters(
           inputDataReactive$Results$selectedClustersList,
           results_contrasts(inputDataReactive$Results), contrast)
-        up_clusters   <- da$up
-        down_clusters <- da$down
-
-        da_clusters <- switch(da_mode,
-          "All" = as.character(c(up_clusters, down_clusters)),
-          "Up only" = as.character(up_clusters),
-          "Down only" = as.character(down_clusters),
-          character(0)
-        )
-        if (length(da_clusters) > 0) {
-          keep_cells <- colnames(sce)[as.character(sce$cluster_id) %in% da_clusters]
-          if (length(keep_cells) > 0) {
-            sce <- sce[, keep_cells]
-            if (!is.null(umapDF) && "cluster_id" %in% colnames(umapDF)) {
-              umapDF <- umapDF[as.character(umapDF$cluster_id) %in% da_clusters, ]
-            }
-          }
-        } else {
-          showNotification("There are no DA clusters in this contrast!", type = "error")
+        # A filter that leaves no cells draws nothing and says why
+        kept <- da_filter_cells(sce$cluster_id, da, da_mode)
+        if (!is.null(kept$problem)) return(nothing_to_draw(kept$problem))
+        sce <- sce[, kept$keep]
+        if (!is.null(umapDF) && "cluster_id" %in% colnames(umapDF)) {
+          umapDF <- umapDF[as.character(umapDF$cluster_id) %in% unique(as.character(sce$cluster_id)), ]
         }
       }
 
       req(!is.null(umapDF))
+
+      # The map table can hold fewer cells than the results (the report's
+      # subsample), so the filters above can empty it on their own
+      if (ncol(sce) == 0 || (plot_type %in% c("Feature Plot", "Nebulosa Plot") && nrow(umapDF) == 0)) {
+        return(nothing_to_draw(paste("No cells are left to plot.",
+          "Bring back excluded groups, subset less, or pick the map with every cell.")))
+      }
 
       # ── Shared batch expression extraction ─────────────────────────────
       # Used by Feature Plot and Nebulosa Plot for efficient one-read access
@@ -1257,10 +1285,8 @@ observeEvent(
           }
 
           # Reshape to long format
-          long <- reshape2::melt(mat, varnames = c("group", "feature"),
-            value.name = "mean")
-          long$group <- factor(long$group, levels = row_ord)
-          long$feature <- factor(long$feature, levels = rev(col_ord))
+          # Group and feature names stay text ("01" is not 1)
+          long <- heatmap_long_table(mat, row_ord, col_ord)
 
           # Custom colour limits
           if (isTRUE(input$heatmapClusterCustomLimits)) {
@@ -1401,6 +1427,8 @@ output$umapFeaturePlotOutput <- renderPlot(
     # Say what to do rather than show an empty box
     validate(need(length(genesReactive$genes) > 0,
       "Pick one or more markers to plot: choose them in 'Select markers to plot', or paste a list."))
+    # Nothing to draw (a filter left no cells, say): the reason, not a blank
+    validate(need(is.null(featurePlotReactive$message), featurePlotReactive$message))
     if (is.null(fp)) return(NULL)
 
     # ComplexHeatmap objects need draw()
