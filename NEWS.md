@@ -18,6 +18,7 @@
 
 ## Changed
 
+- **Markers within Clusters is one tab.** The boxplots for every cluster now sit one under the other in a single *All Clusters* tab, where each cluster used to have a tab of its own. Each side of each comparison keeps its own tab beside it, and now has one even when it has no DA clusters.
 - **The maps are made from the cells they show**, not from every cell. With *Cells per condition in UMAPs etc.* set, UMAP and PaCMAP are calculated on that many cells from each sample, so large runs take minutes there instead of hours. Clustering and the tests still use every cell. **Maps may differ** when that setting is used (calculated from a sample); with it blank, maps are calculated as before. The Explorer shows the same cells as the report's maps.
 - **tSNE is only made when it is the chosen map.** It used to be made every time, and on large data it was the slowest step of a run. The methods text only cites it when it was made.
 - **The per-marker map PDFs are written several at once** on Linux and macOS (one per core), so that step takes about a third of the time on 8 cores (24 markers, 80,000 cells: 245 to 85 seconds in our test). The files are the same; the cluster labels, which are nudged apart at random, now sit in the same place on every run. Windows writes them one after another, as before.
