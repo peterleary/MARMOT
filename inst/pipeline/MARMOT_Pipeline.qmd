@@ -2198,7 +2198,16 @@ ei$conditionToTest <- factor(conditionCodes[as.character(ei$condition)], levels 
 
 cTTForPlots <- contrastsToTest
 
-if (useBatch) {
+if (length(conditionNames) < 2) {
+  # One condition: there is nothing to compare, so no model is needed. The
+  # report is made without DA and DS, like any run with no contrasts.
+  if (length(contrastsToTest)) {
+    stop("❌ Every sample has the same condition (", conditionNames, "), so there is nothing to compare. ",
+         "Leave 'Conditions To Test' blank to get the report without the comparisons, ",
+         "or give the samples two or more conditions in the File Data sheet.")
+  }
+  design <- matrix(1, nrow = nrow(ei), ncol = 1, dimnames = list(NULL, unname(conditionCodes)))
+} else if (useBatch) {
   # The batch is a term in the model, so a batch difference is not taken for a
   # condition difference. Batches get codes (batch1, ...) for the same reason
   # conditions do: names with odd characters must not reach model.matrix.
