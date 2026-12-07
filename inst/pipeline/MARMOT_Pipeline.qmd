@@ -3319,6 +3319,128 @@ if (gimmePDFs) {
 ::::::
 ::::::::
 
+### Cluster Markers
+
+::::: {.fig-row}
+:::: {.fig-main}
+
+```{r, label = "report_clusters_markers_calc", include = FALSE}
+# Which markers set each cluster apart: every cluster against all other cells,
+# in the manner of Seurat's FindAllMarkers, with columns that suit cytometry
+# values (a difference of medians in place of a fold change of counts, and the
+# AUC in place of sorting by p-value).
+cmX <- assay(sce, "exprs")
+cmK <- droplevels(sce$cluster_id)
+cmCellsOfSample <- split(seq_len(ncol(cmX)), droplevels(sce$sample_id))
+cmRanks <- matrixStats::rowRanks(cmX, ties.method = "average")   # ranked once, used for every cluster
+
+clusterMarkers <- do.call(rbind, lapply(levels(cmK), function(k) {
+  inK <- cmK == k
+  n1 <- as.numeric(sum(inK)); n2 <- as.numeric(sum(!inK))
+  if (n2 == 0) return(NULL)   # one cluster only: nothing to set it against
+  medianIn <- matrixStats::rowMedians(cmX[, inK, drop = FALSE])
+  medianOut <- matrixStats::rowMedians(cmX[, !inK, drop = FALSE])
+  # AUC: the chance that a cell of this cluster has more of the marker than a
+  # cell from elsewhere (the Wilcoxon statistic, scaled to run from 0 to 1)
+  auc <- (rowSums(cmRanks[, inK, drop = FALSE]) - n1 * (n1 + 1) / 2) / (n1 * n2)
+  # Samples as replicates: in each sample that has cells both in the cluster and
+  # elsewhere, the median in the cluster minus the median elsewhere
+  both <- Filter(function(i) any(inK[i]) && !all(inK[i]), cmCellsOfSample)
+  perSample <- vapply(both, function(i) {
+    matrixStats::rowMedians(cmX[, i[inK[i]], drop = FALSE]) - matrixStats::rowMedians(cmX[, i[!inK[i]], drop = FALSE])
+  }, numeric(nrow(cmX)))
+  perSample <- matrix(perSample, nrow = nrow(cmX))
+  agreeing <- rowSums(sign(perSample) == sign(medianIn - medianOut))
+  # Is the difference away from zero across samples? limma's moderated t-test,
+  # each sample weighted by its number of cells in the cluster. Needs 3 samples.
+  p <- if (ncol(perSample) >= 3) {
+    cellsIn <- vapply(both, function(i) sum(inK[i]), numeric(1))
+    limma::eBayes(limma::lmFit(perSample, weights = matrix(cellsIn, nrow(perSample), ncol(perSample), byrow = TRUE)))$p.value[, 1]
+  } else rep(NA_real_, nrow(cmX))
+  data.frame(Cluster = k, Marker = rownames(cmX),
+             Used_for_clustering = ifelse(rownames(cmX) %in% featuresToCluster, "yes", "no"),
+             Median_in_cluster = medianIn, Median_elsewhere = medianOut, Difference = medianIn - medianOut,
+             AUC = auc, Samples_agreeing = paste(agreeing, "of", ncol(perSample)), p_val = p)
+}))
+
+if (!is.null(clusterMarkers)) {
+  # Adjusted over every cluster and marker together (Benjamini-Hochberg)
+  clusterMarkers$p_adj <- p.adjust(clusterMarkers$p_val, method = "BH")
+  clusterMarkers$p_val <- NULL
+  clusterMarkers <- clusterMarkers[order(match(clusterMarkers$Cluster, levels(cmK)), -clusterMarkers$AUC), ]
+  rownames(clusterMarkers) <- NULL
+  openxlsx::write.xlsx(clusterMarkers, file.path(excelDir, "Cluster_Markers.xlsx"))
+}
+# Blue for less of a marker than elsewhere, red for more (white to black in greyscale)
+cmColours <- if (greyscalePlots) c("white", "grey60", "black") else hmPalToUse[c(2, 6, 10)]
+rm(cmX, cmRanks)
+```
+
+```{r, label = "report_clusters_markers_dotplot", fig.cap = "Which markers set each cluster apart. A bigger dot means the marker separates the cluster from all other cells better (an AUC further from 0.5). The colour is the cluster's median minus the median elsewhere. Clusters and markers that behave alike sit together.", fig.height = max(5, ceiling(nlevels(cmK)/2.5)), fig.width = max(8, ceiling(length(useMarkers)/2)), out.width = "100%", eval = !is.null(clusterMarkers)}
+# Clusters and markers in the order that puts similar ones side by side
+cmAUC <- with(clusterMarkers, tapply(AUC, list(Cluster, Marker), mean))
+cmDots <- transform(clusterMarkers,
+  Cluster = factor(Cluster, levels = rev(rownames(cmAUC)[hclust(dist(cmAUC))$order])),
+  Marker = factor(Marker, levels = colnames(cmAUC)[hclust(dist(t(cmAUC)))$order]))
+clusterMarkersDotPlot <- ggplot(cmDots, aes(x = Marker, y = Cluster)) +
+  geom_point(aes(size = abs(AUC - 0.5), fill = Difference), shape = 21, stroke = 0.2) +
+  scale_size_area(max_size = 8, name = "AUC", limits = c(0, 0.5), breaks = c(0.1, 0.3, 0.5), labels = c("0.4 or 0.6", "0.2 or 0.8", "0 or 1")) +
+  scale_fill_gradient2(low = cmColours[1], mid = cmColours[2], high = cmColours[3], name = "Difference\nin median",
+                       limits = if (greyscalePlots) NULL else c(-1, 1) * max(abs(cmDots$Difference))) +
+  scale_x_discrete(labels = function(x) MARMOT::marker_label(x, markerDisplay)) +
+  theme_prism(axis_text_angle = 45) + theme(legend.title = element_text()) + xlab("Marker") + ylab("Cluster")
+clusterMarkersDotPlot
+```
+
+```{r, label = "report_clusters_markers_dotplot_save", include = FALSE}
+if (gimmePDFs && !is.null(clusterMarkers)) {
+  pdf(file = file.path(pdfDir, "Cluster_Markers_Dot_Plot.pdf"), width = max(8, ceiling(length(useMarkers)/2)), height = max(5, ceiling(nlevels(cmK)/2.5)))
+  print(clusterMarkersDotPlot)
+  dev.off()
+}
+```
+
+```{r, label = "report_clusters_markers_table"}
+if (is.null(clusterMarkers)) {
+  htmltools::p("There is only one cluster, so there are no cluster markers to show.")
+} else {
+  DT::datatable(
+    data = transform(clusterMarkers, Cluster = factor(Cluster, levels = levels(cmK)), Marker = factor(Marker),
+                     Used_for_clustering = factor(Used_for_clustering),
+                     Median_in_cluster = round(Median_in_cluster, 2), Median_elsewhere = round(Median_elsewhere, 2),
+                     Difference = round(Difference, 2), AUC = round(AUC, 3), p_adj = signif(p_adj, 2)),
+    rownames = FALSE, filter = "top", width = "100%",
+    colnames = c("Cluster", "Marker", "Used for clustering", "Median in cluster", "Median elsewhere", "Difference", "AUC", "Samples agreeing", "Adjusted p"),
+    caption = "Each cluster against all other cells, strongest markers first. The note beside the table says what each column means.") |>
+    # AUC shaded like the dot plot: towards 0 one colour, 0.5 in the middle, towards 1 the other
+    formatStyle("AUC", backgroundColor = styleInterval(seq(0.05, 0.95, by = 0.05), colorRampPalette(cmColours)(20)),
+                color = if (greyscalePlots) styleInterval(0.75, c("black", "white")) else styleInterval(c(0.15, 0.85), c("white", "black", "white"))) |>
+    # The same colours as the DA and DS tables
+    formatStyle("Difference", color = styleInterval(cuts = 0, values = c("blue", "darkorange")), fontWeight = "bold") |>
+    formatStyle("p_adj", color = styleInterval(cuts = 0.05, values = c("green", "black")), fontWeight = "bold")
+}
+```
+
+::::
+:::: {.fig-side}
+
+::: {.callout-note collapse="false" title="About Cluster Markers"}
+
+**What this is.** For each cluster, every marker is compared between the cells in that cluster and all the other cells in the run. It answers "what sets this cluster apart?", much as `FindAllMarkers` does in Seurat, and it is there to help you name your clusters. It says nothing about your conditions. That is what DA and DS are for.
+
+**Where the numbers come from.** MARMOT works them all out itself, from the transformed (arcsinh) values of every cell in the clustering.
+
+- **Median in cluster, Median elsewhere, Difference.** The median of the marker in the cluster's cells, the median in all other cells, and the first minus the second. A positive difference means the cluster has more of the marker.
+- **AUC.** The chance that a cell picked from the cluster has more of the marker than a cell picked from elsewhere. 1 means always more, 0.5 means no difference and 0 means always less. It is the Wilcoxon rank-sum statistic, rescaled to run from 0 to 1. Within each cluster the rows are sorted by it, highest first.
+- **Samples agreeing.** The same difference is worked out in each sample on its own. This counts the samples where it points the same way as the overall difference, out of the samples that have cells both in the cluster and elsewhere.
+- **Adjusted p.** Asks whether those per-sample differences are reliably away from zero, so the replicates are your samples, not your cells. It is a moderated t-test from limma, with each sample weighted by its number of cells in the cluster, adjusted over the whole table (Benjamini-Hochberg). It is blank when fewer than three samples can be used.
+
+**What the significance means.** A small adjusted p says the difference turns up sample after sample. It does not say the difference is big, and with a good number of samples most rows come out significant. So judge a marker by its AUC and Difference first, then use Samples agreeing and the adjusted p to check that it holds across your samples. For markers that were used for clustering, the p-value only describes the clusters, because the clusters were made from those very markers and are bound to differ in them. For markers that were not used for clustering it is a fair test.
+:::
+
+::::
+:::::
+
 ### Ridge Plot
 
 ```{r, label = "report_clusters_ridge", fig.cap = "Distribution of each marker's expression in every cluster.", fig.height=ceiling(length(useMarkers)/3)*2.5, fig.width=16}
@@ -4580,6 +4702,7 @@ if (is.null(RDataFolder)) {
   if (isTRUE(runScGate)) paste("**Gating by marker pairs:** scGate.", .refs[["scGate"]]),
   if (exists("useBatch") && useBatch) paste("**Batch correction:** Harmony.", .refs[["Harmony"]]),
   paste("**Differential abundance and state:** diffcyt.", .refs[["diffcyt"]]),
+  "**Cluster markers:** MARMOT's own table. Medians, the AUC (the Wilcoxon rank-sum statistic over all cells) and a moderated t-test across samples with limma, adjusted by Benjamini-Hochberg.",
   paste0("**Data handling and many plots:** CATALYST. ", gsub("[[:space:]]+", " ", paste(format(citation("CATALYST")[[1]], style = "text"), collapse = " "))),
   paste("**The Explorer:** Shiny.", .refs[["Shiny"]]),
   "**Repeating a run:** The same data and settings gave identical results when re-run in our tests, on one computer, for FlowSOM, MfastPG, Mphenograph, Mparc, the Python PARC, UMAP, Mpacmap and the Python PaCMAP. On another computer, or with Rphenograph or tSNE (not tested), results may differ slightly."
