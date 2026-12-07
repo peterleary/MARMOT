@@ -71,6 +71,32 @@ labelled_population_column <- function(cluster_id, rec, cluster_colours = NULL) 
   list(population = factor(pop, levels = lev), colours = colours)
 }
 
+#' Carry the labelled populations into every map table
+#'
+#' The map tables are built before the populations are read, so they are added
+#' here, matched by cell (`sce_idx`). A table without `sce_idx` is matched by
+#' cluster instead: a population is made of whole clusters.
+#' @param umapDFList The plotting tables of the results
+#' @param population Each cell's population (a factor, one value per cell)
+#' @param cluster_id The cluster of each cell
+#' @return `umapDFList`, each table with a `population` column. A table
+#'   holding a subset of the cells has unused levels dropped, as its other
+#'   columns have.
+add_population_to_maps <- function(umapDFList, population, cluster_id) {
+  for (tab in names(umapDFList)) {
+    df <- umapDFList[[tab]]
+    if (!is.data.frame(df)) next
+    if ("sce_idx" %in% names(df)) {
+      pop <- population[as.integer(df$sce_idx)]
+    } else if ("cluster_id" %in% names(df)) {
+      pop <- population[match(as.character(df$cluster_id), as.character(cluster_id))]
+    } else next
+    if (nrow(df) < length(population)) pop <- droplevels(pop)
+    umapDFList[[tab]]$population <- pop
+  }
+  umapDFList
+}
+
 #' Add the labels sheet to the cluster_id relabel table
 #'
 #' Adds each cluster's size and distinctive markers from the sheet, and the
@@ -107,6 +133,41 @@ labels_to_save <- function(tbl) {
   labs <- trimws(as.character(tbl$relabelled_clusters))
   labs[is.na(labs) | labs == rownames(tbl)] <- ""
   stats::setNames(labs, rownames(tbl))
+}
+
+#' An uploaded label table, checked and made ready for the relabel table
+#'
+#' The names stay text, so a name typed into the table afterwards is kept
+#' (they are put in order where they are used, see apply_relabelling_pure()).
+#' @param df The uploaded sheet, as read
+#' @param clusters The values of the column being relabelled
+#' @param column That column's name, for the message
+#' @return A list: `table` (row names are the original values), or NULL with
+#'   `problem`, a message saying why the file cannot be used
+imported_label_table <- function(df, clusters, column = "cluster_id") {
+  df <- data.frame(df, check.names = FALSE, stringsAsFactors = FALSE)
+  no <- function(...) list(table = NULL, problem = paste0(...))
+  absent <- setdiff(c("original", "relabelled_clusters", "colours"), names(df))
+  if (length(absent) > 0) {
+    return(no("The uploaded file has no '", paste(absent, collapse = "', '"), "' column",
+              if (length(absent) > 1) "s" else "", ", so the table is left as it was. ",
+              "Use a file made with 'Download' here, with its column names unchanged."))
+  }
+  original <- as.character(df$original)
+  if (anyNA(original) || anyDuplicated(original) > 0) {
+    return(no("The 'original' column of the uploaded file has blank or repeated values, ",
+              "so the table is left as it was."))
+  }
+  missing_in_import <- setdiff(unique(as.character(clusters)), original)
+  if (length(missing_in_import) > 0) {
+    return(no("The uploaded file is missing clusters present in '", column, "': ",
+              paste(missing_in_import, collapse = ", "), ". Are you sure it belongs to this study?"))
+  }
+  df$original <- NULL
+  rownames(df) <- original
+  df$relabelled_clusters <- as.character(df$relabelled_clusters)
+  df$colours <- as.character(df$colours)
+  list(table = df, problem = NULL)
 }
 
 #' Every map in the results, with plain names
@@ -416,6 +477,63 @@ get_da_clusters <- function(selected_clusters_list, contrasts, contrast) {
     if (is.null(clusters)) character(0) else as.character(clusters)
   }
   list(up = lookup(conditions[1]), down = lookup(conditions[2]))
+}
+
+#' Which cells the feature plot's DA filter keeps
+#'
+#' When the filter leaves nothing, the plot is not drawn and the reason is
+#' shown instead: never every cell with the filter still ticked.
+#' @param cluster_id The cluster of each cell still in the plot
+#' @param da The DA clusters of the contrast (see get_da_clusters), or NULL
+#'   when the results have no contrast to look in
+#' @param mode "All", "Up only" or "Down only"
+#' @return A list: `keep` (one logical per cell), or NULL with `problem`, a
+#'   message saying why nothing is left
+da_filter_cells <- function(cluster_id, da, mode) {
+  no <- function(...) list(keep = NULL, problem = paste(...))
+  back <- "Set 'Show DA clusters' to 'None' to see every cell."
+  if (is.null(da)) return(no("These results have no contrasts, so there are no DA clusters to show.", back))
+  clusters <- switch(mode,
+    "All"       = unique(c(da$up, da$down)),
+    "Up only"   = da$up,
+    "Down only" = da$down,
+    character(0))
+  which_way <- switch(mode, "Up only" = "up ", "Down only" = "down ", "")
+  if (length(clusters) == 0) return(no(paste0("There are no ", which_way, "DA clusters in this contrast!"), back))
+  keep <- as.character(cluster_id) %in% as.character(clusters)
+  if (!any(keep)) {
+    return(no(paste0("None of the cells left are in this contrast's ", which_way, "DA clusters."),
+              "Bring back excluded groups or subset less, or set 'Show DA clusters' to 'None'."))
+  }
+  list(keep = keep, problem = NULL)
+}
+
+#' What to say when an entry has no DA or DS result of the type asked for
+#'
+#' One list holds DA and DS entries, so a choice can have no result of this
+#' type ("... Merged" entries have DS results only).
+#' @param result_type "DA Table", "DA Heatmap", "DS Table" or "DS Heatmap"
+#' @param contrast The entry chosen
+dads_missing_message <- function(result_type, contrast) {
+  shape <- sub("^D[AS] ", "", result_type)
+  paste0("There is no ", result_type, " for '", contrast, "'. ",
+         if (startsWith(result_type, "DA")) paste0("Entries ending in 'Merged' have DS results only; try 'DS ", shape, "'.")
+         else paste0("Try 'DA ", shape, "', or another entry."))
+}
+
+#' Each marker's median in each sample
+#' @param expr_mat Expression, markers x cells
+#' @param sample_ids The sample of each cell
+#' @return A matrix, samples x markers, whatever the number of samples or
+#'   markers (one sample gives one row)
+median_by_sample <- function(expr_mat, sample_ids) {
+  sample_ids <- droplevels(as.factor(sample_ids))
+  out <- matrix(NA_real_, nrow = nlevels(sample_ids), ncol = nrow(expr_mat),
+                dimnames = list(levels(sample_ids), rownames(expr_mat)))
+  for (m in seq_len(nrow(expr_mat))) {
+    out[, m] <- tapply(expr_mat[m, ], sample_ids, stats::median, na.rm = TRUE)
+  }
+  out
 }
 
 #' Filter DA clusters in a umap data frame

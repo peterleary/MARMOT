@@ -98,8 +98,7 @@ ui <- dashboardPage(
     useShinyjs(),
     sidebarMenu(
       id = "tabs",
-      menuItem(text = "Explorer",  tabName = "umapTab",     icon = icon("map")),
-      menuItem(text = "Analysis",  tabName = "analysisTab", icon = icon("chart-bar"))
+      menuItem(text = "Explorer",  tabName = "umapTab",     icon = icon("map"))
     ),
 
     # ── Download Figures ────────────────────────────────────────────────
@@ -375,7 +374,8 @@ server <- function(input, output, session) {
   colourPaletteList    <- reactiveValues()
   genesReactive        <- reactiveValues(genes = NULL)
   cellsToKeepReactive  <- reactiveValues(sc2 = NULL)
-  featurePlotReactive  <- reactiveValues(fp = NULL, needs_arrange = FALSE, ncol = 1)
+  # `message` says why there is no feature plot (a filter left no cells, say)
+  featurePlotReactive  <- reactiveValues(fp = NULL, needs_arrange = FALSE, ncol = 1, message = NULL)
   drDataVersion        <- reactiveVal(0L)
 
   source("server-import.R",   local = TRUE)

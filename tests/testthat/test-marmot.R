@@ -287,3 +287,48 @@ test_that("marmot: excludeTheseSamples takes a comma-separated list", {
   suppressMessages(marmot(metadata = md, name = "Excl", render = FALSE))
   expect_true(any(grepl("^excludeTheseSamples <- c\\('S001','S 02','S003'\\)$", run_copy(d))))
 })
+
+test_that("marmot: a run name with quotes, slashes or backslashes gives a readable title and a writable file", {
+  d <- withr::local_tempdir()
+  md <- make_settings_workbook(d, list(knn = "20"))
+  suppressMessages(marmot(metadata = md, name = "KO \"new\" 5mg/kg C:\\x", render = FALSE))
+  qmd <- list.files(d, pattern = "\\.qmd$", recursive = TRUE)
+  expect_length(qmd, 1)
+  expect_identical(basename(qmd), "MARMOT_Pipeline_KO _new_ 5mg_kg C__x.qmd")
+  title <- grep("^title: ", run_copy(d), value = TRUE)
+  expect_identical(title, "title: \"KO \\\"new\\\" 5mg/kg C:\\\\x\"")
+  skip_if_not_installed("yaml")
+  expect_identical(yaml::yaml.load(title)$title, "KO \"new\" 5mg/kg C:\\x")
+})
+
+test_that("marmot: a plain run name is used as it is", {
+  d <- withr::local_tempdir()
+  md <- make_settings_workbook(d, list(knn = "20"))
+  suppressMessages(marmot(metadata = md, name = "Study Name 1", render = FALSE))
+  expect_identical(basename(list.files(d, pattern = "\\.qmd$", recursive = TRUE)), "MARMOT_Pipeline_Study Name 1.qmd")
+  expect_true("title: \"Study Name 1\"" %in% run_copy(d))
+})
+
+test_that("marmot: a setting name that is not a plain word is never written into the run copy", {
+  d <- withr::local_tempdir()
+  sheet <- data.frame(Variable = c("knn", "knn <- 1; stop('zzqx') #|.*", ".*"), Setting = c("20", "x", "y"), Info = "x")
+  wb <- openxlsx::createWorkbook(); openxlsx::addWorksheet(wb, "Pipeline Settings")
+  openxlsx::writeData(wb, "Pipeline Settings", sheet)
+  md <- file.path(d, "meta.xlsx"); openxlsx::saveWorkbook(wb, md)
+  template <- readLines(system.file("pipeline", "MARMOT_Pipeline.qmd", package = "MARMOT"))
+  suppressMessages(expect_warning(marmot(metadata = md, name = "Odd", render = FALSE), "don't know these settings"))
+  lines <- run_copy(d)
+  expect_false(any(grepl("zzqx", lines)))
+  expect_length(lines, length(template))
+  expect_true(any(grepl("^knn <- 20$", lines)))
+})
+
+test_that("marmot: a line break inside a value cannot start a new line of code", {
+  d <- withr::local_tempdir()
+  md <- make_settings_workbook(d, list(batchColumn = "batch'\nstop('zzqx')\n'"))
+  suppressMessages(marmot(metadata = md, name = "Break", render = FALSE))
+  line <- grep("^batchColumn <- ", run_copy(d), value = TRUE)
+  expect_length(line, 1)
+  expect_identical(eval(parse(text = sub("^batchColumn <- ", "", line))), "batch' stop('zzqx') '")
+  expect_false(any(grepl("^stop\\('zzqx'\\)", run_copy(d))))
+})

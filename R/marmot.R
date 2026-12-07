@@ -103,20 +103,32 @@ marmot <- function(metadata = NULL, name = "Title", render = FALSE) {
   # Import the template marmot file
   rmd_content <- readLines(system.file("pipeline", "MARMOT_Pipeline.qmd", package = "MARMOT"))
   
-  # Replace the markdown title 
-  rmd_content <- gsub("{{PIPELINE_NAME}}", name, rmd_content, fixed = TRUE)
+  # The run name is the report's title and part of its file name. As a title it
+  # sits inside double quotes in the YAML header, so a backslash or a double
+  # quote in it is escaped; in the file name, characters that a file name
+  # cannot hold become underscores. A name of plain words is left as it is.
+  name <- trimws(gsub("[[:cntrl:]]+", " ", paste(name, collapse = " ")))
+  if (!nzchar(name)) name <- "Title"
+  title <- gsub('"', '\\"', gsub("\\", "\\\\", name, fixed = TRUE), fixed = TRUE)
+  rmd_content[rmd_content == 'title: "{{PIPELINE_NAME}}"'] <- paste0('title: "', title, '"')
+  file_name <- gsub('[/\\\\:*?"<>|]', "_", name)
   
   # Remap the variables in the template
   # Text values are written into the QMD as R strings, so a backslash or a
   # quote in one (a Windows path, say) has to be escaped to survive.
+  # A line break would end the string's line and start a line of code, so it
+  # becomes a space.
   as_r_string <- function(x) {
+    x <- gsub("[\r\n]+", " ", x)
     x <- gsub("\\", "\\\\", x, fixed = TRUE)
     gsub("'", "\\'", x, fixed = TRUE)
   }
   not_a_setting <- character(0)
   for (var_name in names(params_list)) {
     pattern <- paste0("^", var_name, "\\ <-\\ \\.*.*")
-    if (!any(grepl(pattern, rmd_content))) {
+    # A setting's name is a plain word. Anything else is not a setting, and is
+    # never used as a search pattern or written into the script.
+    if (!grepl("^[A-Za-z][A-Za-z0-9_.]*$", var_name) || !any(grepl(pattern, rmd_content))) {
       not_a_setting <- c(not_a_setting, var_name)
       next
     }
@@ -166,7 +178,7 @@ marmot <- function(metadata = NULL, name = "Title", render = FALSE) {
   # Copy metadata into the results folder for reproducibility
   file.copy(md_fp, file.path(resultsDir, basename(md_fp)), overwrite = TRUE)
 
-  output_qmd <- file.path(resultsDir, paste0("MARMOT_Pipeline_", name, ".qmd"))
+  output_qmd <- file.path(resultsDir, paste0("MARMOT_Pipeline_", file_name, ".qmd"))
   writeLines(rmd_content, output_qmd)
 
   message("\nGenerated a modified copy of the MARMOT script to the folder. \n")
@@ -222,7 +234,7 @@ marmot <- function(metadata = NULL, name = "Title", render = FALSE) {
     # YAML `embed-resources: true` is silently ignored for certain htmlwidget
     # sidecars, producing a split report with a `*_files/` directory that
     # breaks when the .html is moved on its own.
-    .render_report(output_qmd, paste0("MARMOT_Pipeline_", name, ".html"))
+    .render_report(output_qmd, paste0("MARMOT_Pipeline_", file_name, ".html"))
     message("Finished rendering! Hopefully the marmots did a good job, and the data is now all ready.\n")
     unlink(file.path(resultsDir, "Rplots.pdf"))
   }

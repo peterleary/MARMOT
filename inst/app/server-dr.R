@@ -100,6 +100,11 @@ umapReactive <- eventReactive(
           umapDF[[da_col]] <- factor(v, levels = c(intersect(setdiff(lv, "Other"), v), "Other"))
         }
       } else {
+        # Results without contrasts offer only "None": say so, rather than
+        # leave the filter ticked and doing nothing
+        if (da_mode != "None") {
+          showNotification("These results have no contrasts, so there are no DA clusters to show.", type = "warning")
+        }
         umapDF$cluster_id <- factor(
           umapDF$cluster_id,
           levels = gtools::mixedsort(unique(as.character(umapDF$cluster_id)))
@@ -139,12 +144,21 @@ umapReactive <- eventReactive(
         pal <- rep_len(pal, length(present_levels))
         colours <- setNames(pal[seq_along(present_levels)], present_levels)
       }
+      # Only the levels that have cells are drawn, in this order: the column
+      # is made a factor of exactly those, so ggplot, plotly and the legend
+      # agree on the order (a text column was otherwise sorted alphabetically
+      # by ggplot, and a level without cells got no key)
+      present_levels <- present_levels[present_levels %in% as.character(umapDF[[plot_column]])]
+      umapDF[[plot_column]] <- factor(as.character(umapDF[[plot_column]]), levels = present_levels)
       # Align colour vector order with factor levels (plotly uses positional matching)
       colours <- colours[present_levels]
       # Cells outside the DA clusters are always grey
       if (da_mode != "None" && contrast != "None" && "Other" %in% present_levels) {
         colours[["Other"]] <- "grey80"
       }
+
+      # Legend key fills, looked up by name in the order the keys are drawn
+      key_fills <- legend_key_fills(umapDF[[plot_column]], colours)
 
       # ── Split column ────────────────────────────────────────────────────
       split_col <- if (!is.null(inputs$umapColumnToSplit) &&
@@ -293,7 +307,7 @@ umapReactive <- eventReactive(
             scattermore::geom_scattermore(aes(colour = .data[[plot_column]]),
                                           pointsize = eff_raster, pixels = raster_px) +
             guides(colour = guide_legend(
-              override.aes = list(size = 6, colour = "black", fill = colours, shape = 21),
+              override.aes = list(size = 6, colour = "black", fill = key_fills, shape = 21),
               ncol = 2
             ))
         } else umapStatic <- umapStatic +
@@ -317,7 +331,7 @@ umapReactive <- eventReactive(
           ) +
           guides(colour = guide_legend(
             override.aes = list(size = 6, colour = "black",
-                                fill = colours, shape = 21),
+                                fill = key_fills, shape = 21),
             ncol = 2
           ))
 

@@ -44,6 +44,38 @@ label_fill_scale <- function(colours) {
   if (is.null(colours)) NULL else ggplot2::scale_fill_manual(values = colours)
 }
 
+#' The fills of a discrete legend's keys, in the order ggplot draws them
+#'
+#' ggplot draws one key per level that has cells, in level order, then one for
+#' missing values. Fills handed to `override.aes` are taken by position, so
+#' they are looked up by name here, level by level.
+#' @param x The plotted column
+#' @param colours Named colour vector
+#' @param na_colour The colour of missing values (and of a level without one)
+legend_key_fills <- function(x, colours, na_colour = "grey75") {
+  lev <- levels(droplevels(as.factor(x)))
+  fills <- unname(colours[lev])
+  fills[is.na(fills)] <- na_colour
+  if (anyNA(x)) c(fills, na_colour) else fills
+}
+
+#' A groups-by-features matrix as a long table for a tile heatmap
+#'
+#' Group and feature names are kept as text: names such as "01", "1.0" or "T"
+#' are not read as numbers or TRUE.
+#' @param mat Matrix: groups x features
+#' @param row_ord,col_ord The order of the groups and of the features
+#' @return A data frame: `group` and `feature` (factors, in that order; the
+#'   features reversed so the first is drawn at the top) and `mean`
+heatmap_long_table <- function(mat, row_ord = rownames(mat), col_ord = colnames(mat)) {
+  data.frame(
+    group   = factor(rep(rownames(mat), times = ncol(mat)), levels = row_ord),
+    feature = factor(rep(colnames(mat), each = nrow(mat)), levels = rev(col_ord)),
+    mean    = as.vector(mat),
+    stringsAsFactors = FALSE
+  )
+}
+
 #' Columns for several feature panels: the user's number, or automatic (0):
 #' one per panel, up to 4
 #' @param chosen The "Columns per marker" setting

@@ -32,11 +32,15 @@ output$dadsOutputUI <- renderUI({
   }
 })
 
+# Shown in the panel when the results hold no DA or DS results at all
+dadsNoResults <- paste("These results have no DA or DS results, so there is nothing to show here.",
+                       "They are made when the run has contrasts to test ('Conditions To Test').")
+
 # ── DA/DS Table ──────────────────────────────────────────────────────────────
 output$dadsTable <- DT::renderDataTable({
   req(inputDataReactive$Results)
   req(input$dadsResultType, input$dadsContrast)
-  req(input$dadsContrast != "None")
+  validate(need(input$dadsContrast != "None", dadsNoResults))
 
   res         <- inputDataReactive$Results
   contrast    <- input$dadsContrast
@@ -60,10 +64,7 @@ output$dadsTable <- DT::renderDataTable({
 
   # One list holds DA and DS entries, so a choice can have no table of this
   # type ("... Merged" entries have DS results only): say so, not a blank
-  validate(need(!is.null(df) && nrow(df) > 0,
-    paste0("There is no ", result_type, " for '", contrast, "'. ",
-           if (result_type == "DA Table") "Entries ending in 'Merged' have DS results only; try 'DS Table'."
-           else "Try 'DA Table', or another entry.")))
+  validate(need(!is.null(df) && nrow(df) > 0, dads_missing_message(result_type, contrast)))
 
   # Natural sort cluster_id
   if ("cluster_id" %in% colnames(df)) {
@@ -112,8 +113,8 @@ output$dadsTable <- DT::renderDataTable({
 output$dadsPlot <- renderPlot({
   req(inputDataReactive$Results)
   req(input$dadsResultType, input$dadsContrast)
-  req(input$dadsContrast != "None")
   req(grepl("Heatmap", input$dadsResultType))
+  validate(need(input$dadsContrast != "None", dadsNoResults))
 
   if (!requireNamespace("CATALYST", quietly = TRUE)) {
     showNotification("CATALYST package is not installed.", type = "error")
@@ -130,6 +131,11 @@ output$dadsPlot <- renderPlot({
   # Only use conditions that exist in colData
   valid_conds <- intersect(conditions,
     colnames(SummarizedExperiment::colData(sce)))
+
+  # An entry can have no result of this type ("... Merged" entries have DS
+  # results only): say so in the panel
+  has_result <- !is.null(if (result_type == "DA Heatmap") res$daList[[contrast]] else res$dsList[[contrast]])
+  validate(need(has_result, dads_missing_message(result_type, contrast)))
 
   tryCatch({
     hm <- NULL
@@ -150,8 +156,9 @@ output$dadsPlot <- renderPlot({
           id = "all_merged",
           table = data.frame(old_cluster = levels(sce$cluster_id), new_cluster = "all"))
       }
+      # "Top N" applies here too (the report shows the top 20, the default)
       hm <- CATALYST::plotDiffHeatmap(sceDS, dsTable,
-        normalize = TRUE, all = TRUE, fdr = fdr_thresh,
+        normalize = TRUE, all = TRUE, top_n = top_n, fdr = fdr_thresh,
         col_anno = if (length(valid_conds) > 0) valid_conds else TRUE)
     }
 
@@ -179,6 +186,8 @@ output$dadsPlot <- renderPlot({
 
     ComplexHeatmap::draw(greek_plot(hm, res$markerDisplay))
   }, error = function(e) {
+    # req() and validate() are not errors to report: pass them on
+    if (inherits(e, "shiny.silent.error")) stop(e)
     showNotification(
       paste("DA/DS Heatmap error:", e$message),
       type = "error", duration = 8
