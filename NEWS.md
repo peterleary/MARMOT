@@ -43,6 +43,7 @@
 - **Markers within clusters:** a sample with no cell in a cluster was drawn, and written to `Median_Markers_Per_Cluster_Expression.xlsx`, with a median of 0 for every marker. Those rows are now left out. Results corrected.
 - **Cluster boxplots:** a numeric extra column in File Data (an age, a day) no longer stretches the y-axis and the brackets. The values were right.
 - **Problems in the sheet stop the run at the start, in plain words**, where they used to stop it after the whole analysis: an extra File Data column with a name R cannot use ("Time point") or with a blank cell, `knn` not among `kValuesIWant`, fewer than two clustering or map markers, and too few samples to compare conditions.
+- **A run with one condition finishes.** With every sample in the same condition there is nothing to compare, so the report is made without DA and DS, like any run with no comparisons. A comparison typed into such a sheet stops the run at once, in plain words. The desktop app's check before a run no longer insists on a comparison; it says the report will have no DA or DS.
 - **A run with no comparisons finishes.** The boxplots are drawn without brackets. With fewer than three samples there is no MDS plot, and the report says so.
 - **A PDF helper that was stopped (out of memory) is now reported.** Before, its PDF was missing or cut short with no message.
 - **Run names** with a quote, a slash or a backslash no longer break the report's title or its file name, and a setting name or value in the sheet can no longer end up as a line of code in the run copy.

@@ -466,8 +466,10 @@ fn check_cofactors(metadata: &MetadataFile) -> CheckResult {
 
 fn check_contrasts(metadata: &MetadataFile) -> CheckResult {
     let Some(idx) = col_idx(&metadata.study_data, "Conditions To Test") else {
-        return CheckResult::fail("contrasts_valid", "Contrasts reference known conditions", 1,
-            "'Conditions To Test' column missing — pipeline requires at least one contrast", vec![]);
+        // A run with no comparisons is allowed (one condition, or just a look
+        // at the clusters): the report then has no DA or DS
+        return CheckResult::warn("contrasts_valid", "Contrasts reference known conditions", 1,
+            "No comparisons, so the report will have no DA or DS", vec![]);
     };
     let cond_idx = match col_idx(&metadata.file_data, "condition") {
         Some(i) => i,
@@ -489,8 +491,10 @@ fn check_contrasts(metadata: &MetadataFile) -> CheckResult {
         })
         .collect();
     if rows_with_contrast.is_empty() {
-        return CheckResult::fail("contrasts_valid", "Contrasts reference known conditions", 1,
-            "No contrasts defined — pipeline requires at least one", vec![]);
+        // A run with no comparisons is allowed (one condition, or just a look
+        // at the clusters): the report then has no DA or DS
+        return CheckResult::warn("contrasts_valid", "Contrasts reference known conditions", 1,
+            "No comparisons, so the report will have no DA or DS", vec![]);
     }
 
     let mut fail_details: Vec<String> = vec![];
@@ -1420,21 +1424,21 @@ mod tests {
     }
 
     #[test]
-    fn contrast_missing_column_fails() {
+    fn contrast_missing_column_is_allowed_with_a_warning() {
         let mut m = base_metadata();
         // Drop the "Conditions To Test" header
         let idx = m.study_data.headers.iter().position(|h| h == "Conditions To Test").unwrap();
         m.study_data.headers.remove(idx);
         for row in m.study_data.rows.iter_mut() { row.remove(idx); }
-        assert_eq!(check_contrasts(&m).status, Status::Fail);
+        assert_eq!(check_contrasts(&m).status, Status::Warn);
     }
 
     #[test]
-    fn contrasts_required_zero_fails() {
+    fn no_contrasts_is_allowed_with_a_warning() {
         let mut m = base_metadata();
         let idx = m.study_data.headers.iter().position(|h| h == "Conditions To Test").unwrap();
         for row in m.study_data.rows.iter_mut() { row[idx] = "".into(); }
-        assert_eq!(check_contrasts(&m).status, Status::Fail);
+        assert_eq!(check_contrasts(&m).status, Status::Warn);
     }
 
     #[test]
