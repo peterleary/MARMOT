@@ -3,15 +3,15 @@
   // redraw its report with figures and DA/DS for the named populations,
   // without recomputing QC, clustering or embeddings.
   import { invoke } from "../platform.js";
-  import { openDialog as open, isWeb, isLocal, openExplorer, listResults, fileUrl } from "../platform.js";
+  import { isLocal, openExplorer, listResults, fileUrl } from "../platform.js";
   import { tell } from "../web/dialogs.js";
-  // The web screens bring their own message box; the old desktop tabs keep alert()
-  const alert = (m) => (isWeb ? tell(m) : window.alert(m));
+  // The screens bring their own message box
+  const alert = (m) => tell(m);
   import { onMount } from "svelte";
 
   // Web: results are picked from the user's work area
   let webRuns = $state([]);
-  onMount(async () => { if (isWeb) webRuns = await listResults().catch(() => []); });
+  onMount(async () => { webRuns = await listResults().catch(() => []); });
   import {
     pipelineOutputDir, pipelineState, rscriptPath, quartoPath, launchPipeline,
   } from "../stores/pipeline.js";
@@ -46,11 +46,6 @@
     refresh();
   });
 
-  async function browse() {
-    const selected = await open({ directory: true, title: "Select a Results_Files_* folder" });
-    if (selected) resultsDir = resultsRoot(selected);
-  }
-
   async function annotate() {
     if (!$rscriptPath) { alert("Rscript not found. Please check the R installation."); return; }
     explorerStarting = true;
@@ -67,7 +62,7 @@
     if (!summary?.labels_path) return;
     // Web: the sheet downloads, to look at; names are saved from the Explorer
     // (local: it opens in the computer's spreadsheet program, as on the desktop)
-    if (isWeb && !isLocal) { window.location.href = fileUrl(summary.labels_path); return; }
+    if (!isLocal) { window.location.href = fileUrl(summary.labels_path); return; }
     await invoke("open_path", { path: summary.labels_path }).catch(() => {});
   }
 
@@ -113,17 +108,12 @@
   <div class="section-card">
     <h3 class="section-heading">1. Choose the results</h3>
     <div class="input-row">
-      {#if isWeb}
-        <select class="path-input" bind:value={resultsDir}>
-          <option value="">{webRuns.length ? "Choose a run…" : "No runs yet: run MARMOT first"}</option>
-          {#each webRuns as run}
-            <option value={run}>{run.split("/").slice(-2).join(" / ")}</option>
-          {/each}
-        </select>
-      {:else}
-        <input type="text" class="path-input" bind:value={resultsDir} placeholder="Select a Results_Files_* folder…" readonly />
-        <button class="btn btn-secondary" onclick={browse}>Browse</button>
-      {/if}
+      <select class="path-input" bind:value={resultsDir}>
+        <option value="">{webRuns.length ? "Choose a run…" : "No runs yet: run MARMOT first"}</option>
+        {#each webRuns as run}
+          <option value={run}>{run.split("/").slice(-2).join(" / ")}</option>
+        {/each}
+      </select>
     </div>
     {#if summaryError}
       <p class="section-desc warn">{summaryError}</p>
@@ -154,7 +144,7 @@
       <button class="btn btn-shiny" onclick={annotate} disabled={!summary?.is_results || explorerStarting}>
         {explorerStarting ? "Starting…" : "Annotate in the Explorer"}
       </button>
-      <button class="btn btn-secondary" onclick={openSheet} disabled={!summary?.labels_path}>{isWeb && !isLocal ? "Download the sheet" : "Open the sheet"}</button>
+      <button class="btn btn-secondary" onclick={openSheet} disabled={!summary?.labels_path}>{!isLocal ? "Download the sheet" : "Open the sheet"}</button>
       <button class="btn btn-secondary" onclick={refresh} disabled={!resultsDir}>Refresh</button>
     </div>
   </div>

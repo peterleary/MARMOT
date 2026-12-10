@@ -1,19 +1,6 @@
 use crate::excel::reader::read_metadata_excel;
 use crate::excel::types::MetadataFile;
 use crate::excel::writer::write_metadata_excel;
-#[cfg(feature = "desktop")]
-use tauri::Manager;
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn load_default_metadata(app: tauri::AppHandle) -> Result<MetadataFile, String> {
-    let resource_path = app
-        .path()
-        .resource_dir()
-        .map_err(|e| format!("Resource dir not found: {}", e))?
-        .join("MARMOT_Metadata.xlsx");
-    read_metadata_excel(&resource_path.to_string_lossy())
-}
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn read_excel(path: String) -> Result<MetadataFile, String> {
@@ -23,25 +10,6 @@ pub fn read_excel(path: String) -> Result<MetadataFile, String> {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn write_excel(metadata: MetadataFile, path: String) -> Result<(), String> {
     write_metadata_excel(&metadata, &path)
-}
-
-#[cfg(feature = "desktop")]
-#[tauri::command]
-pub fn save_template_to(app: tauri::AppHandle, dest_path: String) -> Result<(), String> {
-    let resource_path = app
-        .path()
-        .resource_dir()
-        .map_err(|e| format!("Resource dir not found: {}", e))?
-        .join("MARMOT_Metadata.xlsx");
-
-    if !resource_path.exists() {
-        return Err("Bundled template not found".into());
-    }
-
-    std::fs::copy(&resource_path, &dest_path)
-        .map_err(|e| format!("Failed to copy template: {}", e))?;
-
-    Ok(())
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]

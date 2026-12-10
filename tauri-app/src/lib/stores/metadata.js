@@ -21,7 +21,6 @@ export const isDirty = writable(false);
 // changes so a stale green report can't mislead the user into running a broken
 // config.
 export const preflightReport = writable(null);
-export const preflightChecking = writable(false);
 
 let skipFirstMetadata = true;
 let skipFirstFolder = true;
