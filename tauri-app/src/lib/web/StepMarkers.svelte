@@ -85,7 +85,13 @@
   let sel = $state([]);
   let anchor = $state(null);   // { table, i }
   let markers = $derived(rows.filter((r) => r.use !== "ignore"));
-  let others = $derived(rows.filter((r) => r.use === "ignore"));
+  // Raw detectors, imaging features and instrument flags are never markers.
+  // They stay left out of the analysis and are kept off the screen, so the
+  // table below shows only what someone might want back (scatter, light
+  // loss, time...). The kinds are those of inst/extdata/instrument_channels.json.
+  const TUCKED = ["raw detector", "imaging feature", "instrument flag"];
+  let others = $derived(rows.filter((r) => r.use === "ignore" && !TUCKED.includes(r.why)));
+  let tucked = $derived(rows.filter((r) => r.use === "ignore" && TUCKED.includes(r.why)).length);
   function pick(table, i, e) {
     const list = table === "marker" ? markers : others;
     const name = list[i].name;
@@ -184,7 +190,7 @@
     <span class="pill" style="background: var(--teal-bg); color: var(--teal-dk)">{count("type")} type</span>
     <span class="pill" style="background: var(--amber-bg); color: var(--amber)">{count("state")} state</span>
     {#if count("neither")}<span class="pill" style="background: #F0EAE1; color: var(--brown)">{count("neither")} neither</span>{/if}
-    <span class="pill" style="background: var(--soft); color: var(--brown)">{count("ignore")} other channels</span>
+    <span class="pill" style="background: var(--soft); color: var(--brown)">{others.length} other channels</span>
   </span>
 </div>
 
@@ -260,7 +266,7 @@
 
 <section class="card tablecard" class:target={dragging?.to === "ignore"} class:over={overTable === "ignore"} aria-label="Other channels"
          ondragover={(e) => dragOver("ignore", e)} ondragleave={() => (overTable = "")} ondrop={(e) => dropOn("ignore", e)}>
-  <div class="thead"><h2>Other channels</h2><span class="hint">{others.length} left out of the analysis: scatter, time, raw detectors and the like</span></div>
+  <div class="thead"><h2>Other channels</h2><span class="hint">{others.length} left out of the analysis, such as scatter and time. Drag one up if you want it back.{#if tucked}{" "}Another {tucked} never hold a marker (raw detectors, imaging features, instrument flags), so the marmots keep them out of sight.{/if}</span></div>
   <div class="scroll short">
     <table>
       <thead><tr><th style="width: 30px"></th><th>Channel</th><th>Name</th><th>Why it's here</th></tr></thead>
