@@ -9,7 +9,11 @@
   import { runNameProblem } from "./run.js";
   import { checkUploadFolder, clearedOut } from "../utils/web-upload.js";
 
-  let { startRun } = $props();
+  import { pipelineState } from "../stores/pipeline.js";
+
+  let { startRun, seeRun } = $props();
+  // One run at a time: while one is going, the button leads back to it
+  let running = $derived($pipelineState === "running");
 
   // ── Cells: from the file headers, before QC ─────────────────────────
   const setting = (k) => String(getSettingValue($metadata.pipeline_settings, k) ?? "").trim();
@@ -173,7 +177,12 @@
   <input id="runname" type="text" bind:value={$runName} aria-invalid={!!nameProblem}>
   {#if nameProblem}<span class="msg">{nameProblem}</span>{/if}
   {#if runError}<span class="msg">{runError}</span>{/if}
+  {#if running}
+    <span class="hint">The marmots are still digging. Changes made here are for the next run.</span>
+    <button type="button" class="primary run ready" onclick={seeRun}>See the run</button>
+  {:else}
   <button type="button" class="primary run" class:ready={pfOk && !nameProblem} disabled={!pfOk || !!nameProblem} onclick={run}>{!pfOk ? (!$fcsFolder ? "Upload your files first" : "Fix the pre-flight first") : nameProblem ? "Fix the run name first" : "Run MARMOT"}</button>
+  {/if}
   <button type="button" class="lnk" style="align-self: center" disabled={!$fcsFolder} onclick={downloadSheet}>{isLocal ? "Save the filled metadata sheet" : "Download the filled metadata sheet"}</button>
 </aside>
 

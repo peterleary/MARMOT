@@ -6,7 +6,7 @@ import { invoke } from "../platform.js";
 import { metadata, fcsFolder, runName, isDirty } from "../stores/metadata.js";
 import { resumeRun, startTime } from "../stores/pipeline.js";
 import { checkUploadFolder } from "../utils/web-upload.js";
-import { withMissingSettings } from "./settings.js";
+import { withMissingSettings, forgetSheetSettings } from "./settings.js";
 
 const KEY = "marmot.web.setup";
 const SET_ASIDE = "marmot.web.setAside";   // start time of a finished run the user moved on from
@@ -21,6 +21,7 @@ export function saveSession(step) {
 export function newRun() {
   try {
     sessionStorage.removeItem(KEY);
+    forgetSheetSettings();
     const started = get(startTime);
     if (started) sessionStorage.setItem(SET_ASIDE, String(started));
   } catch { /* fine */ }
@@ -31,6 +32,7 @@ export function newRun() {
  *  server, and reload to a blank page. */
 export async function startAgain() {
   await invoke("start_again");
+  forgetSheetSettings();
   try { sessionStorage.removeItem(KEY); sessionStorage.removeItem(SET_ASIDE); sessionStorage.removeItem("marmot-web-analysis-ui"); } catch { /* fine */ }
   window.location.reload();
 }

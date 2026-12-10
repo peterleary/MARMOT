@@ -2,6 +2,8 @@
 // "Standard" is exactly the pipeline's own defaults (the QMD's input_settings
 // chunk, read 2026-11-25). Quick look and Thorough are proposals, marked so.
 
+import { writable } from "svelte/store";
+
 export const STANDARD = {
   downsampleTo: "10000", excludeTheseSamples: "",
   clusteringMethodToUse: "FlowSOM", markersToClusterBy: "all", kValuesIWant: "20, 40, 60", knn: "20",
@@ -35,6 +37,27 @@ export function withMissingSettings(meta) {
   const missing = Object.keys(STANDARD).filter((k) => !have.has(k));
   if (!missing.length) return meta;
   return { ...meta, pipeline_settings: [...(meta.pipeline_settings || []), ...missing.map((k) => ({ variable: k, setting: STANDARD[k], info: "" }))] };
+}
+
+// The settings of the metadata sheet the user uploaded, exactly as they
+// arrived: { name, stamp, values } or null. The Analysis screen offers them as
+// a "Your sheet" card, so they can be seen for what they are and got back
+// after trying a preset. Kept for the session, like the rest of the setup.
+const SHEET_KEY = "marmot.web.sheetSettings";
+function loadSheet() {
+  try { return JSON.parse(sessionStorage.getItem(SHEET_KEY) || "null"); } catch { return null; }
+}
+export const sheetSettings = writable(loadSheet());
+export function keepSheetSettings(name, meta) {
+  const row = (k) => (meta.pipeline_settings || []).find((s) => s.variable === k);
+  const kept = { name, stamp: Date.now(),
+    values: Object.fromEntries(Object.keys(STANDARD).map((k) => [k, String(row(k)?.setting ?? "")])) };
+  sheetSettings.set(kept);
+  try { sessionStorage.setItem(SHEET_KEY, JSON.stringify(kept)); } catch { /* fine */ }
+}
+export function forgetSheetSettings() {
+  sheetSettings.set(null);
+  try { sessionStorage.removeItem(SHEET_KEY); } catch { /* fine */ }
 }
 
 export const isOn = (v) => /^(true|t|yes|1)$/i.test(String(v ?? "").trim());
