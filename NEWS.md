@@ -18,6 +18,7 @@
 
 ## Changed
 
+- **Smaller dots on the Explorer's maps.** Dot size starts at 0.8 (was 1.3) and border size at 1.5 (was 2), on the maps and the marker maps. The sliders are as before.
 - **Markers within Clusters is one tab.** The boxplots for every cluster now sit one under the other in a single *All Clusters* tab, where each cluster used to have a tab of its own. Each side of each comparison keeps its own tab beside it, and now has one even when it has no DA clusters.
 - **The maps are made from the cells they show**, not from every cell. With *Cells per condition in UMAPs etc.* set, UMAP and PaCMAP are calculated on that many cells from each sample, so large runs take minutes there instead of hours. Clustering and the tests still use every cell. **Maps may differ** when that setting is used (calculated from a sample); with it blank, maps are calculated as before. The Explorer shows the same cells as the report's maps.
 - **tSNE is only made when it is the chosen map.** It used to be made every time, and on large data it was the slowest step of a run. The methods text only cites it when it was made.
