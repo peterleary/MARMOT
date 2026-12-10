@@ -441,7 +441,11 @@ fn group_cpu_seconds(root: u32) -> Option<f64> {
     // (pid, parent, cpu seconds) for every process we can see
     let mut procs: Vec<(u32, u32, f64)> = vec![];
     if let Ok(dir) = std::fs::read_dir("/proc") {
+        // (/proc is Linux only, so this never runs on Windows; it must still build there)
+        #[cfg(unix)]
         let tick = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+        #[cfg(not(unix))]
+        let tick = 100.0;
         let tick = if tick > 0.0 { tick } else { 100.0 };
         for e in dir.flatten() {
             let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
