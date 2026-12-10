@@ -43,6 +43,11 @@ in its place, here and as `MARMOT_REF` in section 2, and add
 `--build-arg CACHEBUST=$(date +%s)` to that build whenever you update, so
 that Docker fetches the branch afresh and does not reuse an older copy.
 
+That rebuild is quick, because Docker keeps the packages MARMOT uses and
+only fetches MARMOT itself again. To renew the packages as well, now and
+then, add `--build-arg DEPS_REFRESH=$(date +%s)` too. That one takes as long
+as the first build.
+
 ## 2. Build the MARMOT image
 
 This holds R, every package MARMOT uses, Quarto and the Python tools. It is
