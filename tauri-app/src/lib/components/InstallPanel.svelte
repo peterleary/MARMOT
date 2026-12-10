@@ -1,9 +1,9 @@
 <script>
   import { invoke } from "../platform.js";
-  import { listen, isWeb } from "../platform.js";
+  import { listen } from "../platform.js";
   import { tell } from "../web/dialogs.js";
-  // The web screens bring their own message box; the old desktop tabs keep alert()
-  const alert = (m) => (isWeb ? tell(m) : window.alert(m));
+  // The screens bring their own message box
+  const alert = (m) => tell(m);
   import { rscriptPath, installState, installLines, installStartTime, packageStatus, marmotInstalled } from "../stores/pipeline.js";
 
   let logContainer = $state(null);

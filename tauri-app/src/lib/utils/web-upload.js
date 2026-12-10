@@ -3,8 +3,7 @@
 // sheet, go into one work folder on the server; then the sheet is opened, or
 // the folder scanned exactly as "Open FCS Folder" does on the desktop.
 import { writable } from "svelte/store";
-import { invoke, uploadFiles, uploadFileWithProgress, isLocal } from "../platform.js";
-import { tell } from "../web/dialogs.js";
+import { invoke, uploadFileWithProgress, isLocal } from "../platform.js";
 import { get } from "svelte/store";
 import { metadata, isDirty, fcsFolder } from "../stores/metadata.js";
 import { scanFcsFolder } from "./fcs-scan.js";
@@ -73,27 +72,6 @@ async function reconcile(folder) {
     return { ...m, file_data: fd };
   });
   return { added, missing, here: files.length };
-}
-
-export async function webUpload(files) {
-  files = Array.from(files).filter((f) => /\.(fcs|xlsx)$/i.test(f.name));
-  if (!files.length) {
-    tell("Drop .fcs files, and your MARMOT metadata sheet (.xlsx) if you have one.");
-    return;
-  }
-  uploading.set(true);
-  uploadNote.set(null);
-  try {
-    // A second drop adds to the files already here, rather than starting over
-    await checkUploadFolder();
-    const current = get(fcsFolder);
-    const { folder, files: names } = await uploadFiles(files, current || null);
-    await afterUpload(folder, names);
-  } catch (e) {
-    uploadNote.set({ kind: "warn", text: "The upload failed. " + (e.message || e) });
-  } finally {
-    uploading.set(false);
-  }
 }
 
 /** Once files are on the server: read the sheet, or scan the FCS files. */
