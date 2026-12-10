@@ -54,8 +54,12 @@ RUN mkdir -p /opt/marmot-data && chmod 755 /opt/marmot-data
 #    when the r-universe index is having a wobble (it is not on CRAN).
 #    pak installs in parallel and builds what has no binary. ──
 RUN Rscript -e 'install.packages(c("pak", "BiocManager"), repos = "https://cloud.r-project.org")'
-# Change CACHEBUST to fetch MARMOT again from GitHub
-ARG CACHEBUST=1
+# The slow part, kept by Docker between builds: every package MARMOT uses
+# and the Python environment. It is built from MARMOT_REF as it stands on the
+# day, and is only made again when DEPS_REFRESH changes (or anything above).
+# Do that now and then, to pick up newer versions of the packages:
+#   --build-arg DEPS_REFRESH=$(date +%s)
+ARG DEPS_REFRESH=1
 RUN Rscript -e 'options(repos = c(MARMOT = "https://peterleary.r-universe.dev", BiocManager::repositories(version = Sys.getenv("R_BIOC_VERSION")))); \
     pak::pkg_install(c(paste0("peterleary/MARMOT@", Sys.getenv("MARMOT_REF")), "github::peterleary/Rphenograph"), \
                      dependencies = TRUE, ask = FALSE)'
@@ -63,8 +67,27 @@ RUN Rscript -e 'options(repos = c(MARMOT = "https://peterleary.r-universe.dev", 
 # qs2 from source, so it links against libtbb (a binary may not)
 RUN Rscript -e 'install.packages("qs2", type = "source", repos = "https://cloud.r-project.org")'
 
-# ── Python: the original PARC and PaCMAP, with pixi from MARMOT's lock file
-RUN Rscript -e 'stopifnot(MARMOT::install_marmot_python())' && chmod -R a+rX /opt/marmot-data
+# ── Python: the original PARC and PaCMAP, with pixi from MARMOT's lock file.
+#    The lock file's fingerprint is kept, to notice below if it ever changes.
+RUN Rscript -e 'stopifnot(MARMOT::install_marmot_python()); \
+    writeLines(unname(tools::md5sum(system.file("python", "pixi.lock", package = "MARMOT"))), "/opt/marmot-data/pixi.lock.md5")' \
+    && chmod -R a+rX /opt/marmot-data
+
+# The quick part, run on every build that changes CACHEBUST: fetch MARMOT
+# again from GitHub. The packages above are already there, so this installs
+# MARMOT itself, plus any package it has come to need since. If MARMOT's
+# Python lock file has changed, the Python environment is made again too.
+#   --build-arg CACHEBUST=$(date +%s)
+ARG CACHEBUST=1
+RUN Rscript -e 'options(repos = c(MARMOT = "https://peterleary.r-universe.dev", BiocManager::repositories(version = Sys.getenv("R_BIOC_VERSION")))); \
+    pak::pkg_install(paste0("peterleary/MARMOT@", Sys.getenv("MARMOT_REF")), dependencies = TRUE, ask = FALSE); \
+    lock <- unname(tools::md5sum(system.file("python", "pixi.lock", package = "MARMOT"))); \
+    if (!identical(lock, readLines("/opt/marmot-data/pixi.lock.md5"))) { \
+      stopifnot(MARMOT::install_marmot_python(force = TRUE)); \
+      writeLines(lock, "/opt/marmot-data/pixi.lock.md5") \
+    }; \
+    message("MARMOT ", as.character(utils::packageVersion("MARMOT")), " at ", utils::packageDescription("MARMOT")$RemoteSha)' \
+    && chmod -R a+rX /opt/marmot-data
 
 # ── Check: fail the build if anything is missing ─────────────────────
 RUN Rscript -e 'r <- MARMOT::check_setup(); \

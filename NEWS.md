@@ -82,5 +82,6 @@
 - The pre-release desktop app installs MARMOT from the `v2` branch (`MARMOT_GIT_REF` in `tauri-app/src-tauri/src/commands/install.rs`) with plain R, so no compiler is needed. To be switched to the released package at release.
 - The old tabbed desktop screens, unreachable since the app was rebuilt, are removed (about 3,800 lines), along with three JavaScript packages only they used.
 - The app's packages are brought up to date (Tauri 2.10 to 2.13, and the build tools), clearing the security notices GitHub had raised. One remains, for the zip reader, which the spreadsheet reader needs at its current version; MARMOT reads spreadsheets and writes the results zip with it, and never unpacks an archive to disk.
+- The Docker image rebuilds quickly. Docker now keeps the packages and the Python environment between builds, and `CACHEBUST` only fetches MARMOT itself again (and anything it has newly come to need). `DEPS_REFRESH` renews the packages on purpose.
 - A reference-run safety net (results fingerprints compared cell by cell), and pipeline render tests.
 - The pipeline QMD was reorganised chunk by chunk, with every change reviewed.
