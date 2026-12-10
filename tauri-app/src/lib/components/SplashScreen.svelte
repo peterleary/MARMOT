@@ -1,5 +1,5 @@
 <script>
-  import { open } from "@tauri-apps/plugin-shell";
+  import { openExternal as open } from "../platform.js";
   import { MARMOT_VERSION } from "../stores/constants.js";
 
   let {
@@ -14,7 +14,7 @@
 
 <div class="splash">
   <div class="splash-content">
-    <img src="/marmot-logo.png" alt="MARMOT" class="splash-logo" />
+    <img src="./marmot-logo.png" alt="MARMOT" class="splash-logo" />
     <div class="splash-title">MARMOT</div>
     <div class="splash-subtitle">Flow Cytometry Analysis</div>
 

@@ -1,6 +1,7 @@
 <script>
-  import { invoke } from "@tauri-apps/api/core";
-  import { listen } from "@tauri-apps/api/event";
+  import { invoke, isWeb } from "./lib/platform.js";
+  import { webUpload, addPending } from "./lib/utils/web-upload.js";
+  import { listen } from "./lib/platform.js";
   import { onMount } from "svelte";
   import Toolbar from "./lib/components/Toolbar.svelte";
   import PipelineSettings from "./lib/components/PipelineSettings.svelte";
@@ -13,11 +14,42 @@
   import SplashScreen from "./lib/components/SplashScreen.svelte";
   import ExtensionPanel from "./lib/components/ExtensionPanel.svelte";
   import WelcomePanel from "./lib/components/WelcomePanel.svelte";
+  import WebSetup from "./lib/web/WebSetup.svelte";
   import { metadata } from "./lib/stores/metadata.js";
-  import { rscriptPath, rVersion, marmotInstalled, packageStatus, quartoPath, quartoVersion } from "./lib/stores/pipeline.js";
+  import { rscriptPath, rVersion, marmotInstalled, packageStatus, quartoPath, quartoVersion, rChecked } from "./lib/stores/pipeline.js";
   import { MARMOT_VERSION } from "./lib/stores/constants.js";
 
   let activeTab = $state("welcome");
+
+  // Web app: drop FCS files (and the sheet) anywhere, on any tab
+  let dragging = $state(false);
+  $effect(() => {
+    if (!isWeb) return;
+    // Only files from the computer; rows dragged within the page are not uploads
+    const over = (e) => { if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return; e.preventDefault(); dragging = true; };
+    const leave = (e) => { if (!e.relatedTarget) dragging = false; };
+    const drop = (e) => {
+      e.preventDefault(); dragging = false;
+      if (e.marmotHandled) return;   // a drop box on the page took it already
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (!files.length) return;
+      activeTab = "setup";
+      // Web: dropped files wait in a list on step 1 until "Upload all"
+      if (isWeb) addPending(files); else webUpload(files);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    // A drag that ends anywhere else (Escape, dropped outside) clears it too
+    const end = () => { dragging = false; };
+    window.addEventListener("dragend", end);
+    return () => {
+      window.removeEventListener("dragend", end);
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  });
   let activeSetupTab = $state("settings");
   let splashVisible = $state(true);
   let splashFading = $state(false);
@@ -42,6 +74,7 @@
       rVersion.set(version);
       marmotInstalled.set(installed);
       packageStatus.set(status);
+      rChecked.set(true);
     } catch (e) {
       console.warn("R status check failed:", e);
     }
@@ -112,7 +145,7 @@
     { id: "log",      label: "Run/log",        icon: "&#9654;" },
     { id: "extension", label: "Annotate & extend", icon: "&#127991;" },
     { id: "shiny",    label: "Shiny",          icon: "&#128202;" },
-  ];
+  ].filter((t) => !(isWeb && t.id === "install"));   // the web app is installed on the server
 
   const setupTabs = [
     { id: "settings", label: "Settings",    icon: "&#9881;" },
@@ -182,10 +215,17 @@
   </div>
 {/if}
 
+{#if dragging}
+  <div class="drop-overlay">Drop your FCS files here (and your MARMOT metadata sheet, if you have one)</div>
+{/if}
+
+{#if isWeb}
+  <WebSetup />
+{:else}
 <div class="app">
   <header class="app-header">
     <div class="logo-area">
-      <img src="/marmot-logo.png" alt="MARMOT" class="logo-img" />
+      <img src="./marmot-logo.png" alt="MARMOT" class="logo-img" />
       <div class="logo-text-area">
         <span class="logo-text">MARMOT</span>
         <span class="logo-subtitle">Flow Cytometry Analysis</span>
@@ -211,7 +251,7 @@
 
   <main class="tab-content">
     {#if activeTab === "welcome"}
-      <WelcomePanel />
+      <WelcomePanel onActiveTab={setActiveTab} />
     {:else if activeTab === "install"}
       <InstallPanel />
     {:else if activeTab === "setup"}
@@ -250,8 +290,14 @@
 
   <StatusBar />
 </div>
+{/if}
 
 <style>
+  .drop-overlay {
+    position: fixed; inset: 0; z-index: 2000; display: flex; align-items: center; justify-content: center;
+    background: rgba(15, 23, 42, 0.55); color: #fff; font-size: 1.3rem; font-weight: 600;
+    border: 4px dashed #93c5fd; pointer-events: none;
+  }
   .splash-wrapper {
     opacity: 1;
     transition: opacity 0.4s ease;

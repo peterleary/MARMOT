@@ -1,6 +1,9 @@
 <script>
-  import { invoke } from "@tauri-apps/api/core";
-  import { listen } from "@tauri-apps/api/event";
+  import { invoke } from "../platform.js";
+  import { listen, isWeb } from "../platform.js";
+  import { tell } from "../web/dialogs.js";
+  // The web screens bring their own message box; the old desktop tabs keep alert()
+  const alert = (m) => (isWeb ? tell(m) : window.alert(m));
   import { rscriptPath, installState, installLines, installStartTime, packageStatus, marmotInstalled } from "../stores/pipeline.js";
 
   let logContainer = $state(null);

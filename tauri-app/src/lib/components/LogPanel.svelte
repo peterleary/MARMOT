@@ -1,5 +1,5 @@
 <script>
-  import { invoke } from "@tauri-apps/api/core";
+  import { invoke, isWeb, fileUrl, zipUrl, openExplorer } from "../platform.js";
   import { pipelineState, logLines, startTime, pipelineProgress,
            pipelineOutputDir, pipelineHtmlPath, rscriptPath }
       from "../stores/pipeline.js";
@@ -129,10 +129,7 @@
   async function handleOpenShiny() {
     shinyLaunching = true;
     try {
-      await invoke("launch_shiny_app", {
-        rscriptPath: $rscriptPath,
-        rFilesPath: $pipelineOutputDir + "/R_files",
-      });
+      await openExplorer($pipelineOutputDir + "/R_files", $rscriptPath);
       // Shiny app launches in a background R process; reset button after
       // a generous delay since we can't poll the Shiny port from here.
       setTimeout(() => { shinyLaunching = false; }, 15000);
@@ -144,6 +141,7 @@
   }
 
   async function handleViewReport() {
+    if (isWeb) { window.open(fileUrl($pipelineHtmlPath), "_blank", "noopener"); return; }
     try {
       await invoke("open_path", { path: $pipelineHtmlPath });
     } catch (e) {
@@ -152,6 +150,7 @@
   }
 
   async function handleOpenFolder() {
+    if (isWeb) { window.location.href = zipUrl($pipelineOutputDir); return; }
     try {
       await invoke("open_path", { path: $pipelineOutputDir });
     } catch (e) {
@@ -242,8 +241,8 @@
         </button>
         <button class="action-card card-folder" onclick={handleOpenFolder}>
           <span class="card-icon">&#128193;</span>
-          <span class="card-label">Open Folder</span>
-          <span class="card-desc">Browse output files in Finder</span>
+          <span class="card-label">{isWeb ? "Download results" : "Open Folder"}</span>
+          <span class="card-desc">{isWeb ? "Every result file, as one zip" : "Browse output files in Finder"}</span>
         </button>
       </div>
     </div>

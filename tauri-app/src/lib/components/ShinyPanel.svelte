@@ -1,6 +1,11 @@
 <script>
-  import { invoke } from "@tauri-apps/api/core";
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { isWeb, openExplorer, listResults } from "../platform.js";
+  import { openDialog as open } from "../platform.js";
+  import { onMount } from "svelte";
+
+  // Web: earlier runs are picked from the user's work area
+  let webRuns = $state([]);
+  onMount(async () => { if (isWeb) webRuns = await listResults().catch(() => []); });
   import { pipelineOutputDir, rscriptPath } from "../stores/pipeline.js";
 
   let previousResultsDir = $state("");
@@ -9,10 +14,7 @@
   async function launch(rFilesPath) {
     shinyLaunching = true;
     try {
-      await invoke("launch_shiny_app", {
-        rscriptPath: $rscriptPath,
-        rFilesPath,
-      });
+      await openExplorer(rFilesPath, $rscriptPath);
       setTimeout(() => { shinyLaunching = false; }, 8000);
     } catch (e) {
       shinyLaunching = false;
@@ -69,14 +71,23 @@
     <h3 class="section-heading">Load previous results</h3>
     <p class="section-desc">Browse to a <code>Results_Files_*</code> folder from a previous run.</p>
     <div class="input-row">
-      <input
-        type="text"
-        class="path-input"
-        bind:value={previousResultsDir}
-        placeholder="Select a Results_Files_* folder…"
-        readonly
-      />
-      <button class="btn btn-secondary" onclick={handleBrowsePrevious}>Browse</button>
+      {#if isWeb}
+        <select class="path-input" bind:value={previousResultsDir}>
+          <option value="">{webRuns.length ? "Choose a run…" : "No runs yet: run MARMOT first"}</option>
+          {#each webRuns as run}
+            <option value={run}>{run.split("/").slice(-2).join(" / ")}</option>
+          {/each}
+        </select>
+      {:else}
+        <input
+          type="text"
+          class="path-input"
+          bind:value={previousResultsDir}
+          placeholder="Select a Results_Files_* folder…"
+          readonly
+        />
+        <button class="btn btn-secondary" onclick={handleBrowsePrevious}>Browse</button>
+      {/if}
     </div>
     <button
       class="btn btn-shiny"

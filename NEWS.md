@@ -6,6 +6,9 @@
 
 ## Added
 
+- **A new desktop app, and MARMOT in the browser.** The app is rebuilt around five steps: Your data, Groups and comparisons, Markers, Analysis, Run and results. Drop your FCS files on the window, and your metadata sheet too if you have one; without a sheet the marmots read the markers from the files and you fill in the rest on screen. A pre-flight check tells you what to fix before the run. The report and the Explorer open in your browser, and your files and results live in a `MARMOT` folder in your home folder. The same screens can be hosted on a server for a whole institute (`docker/HOSTING.md`).
+- **Gate first (beta).** Unmixed files straight from the cytometer can be gated in the app before the analysis: singlets, live cells and any other gate, drawn on every sample, with the marmots suggesting where a gate might go. Only the gated cells go on. The gating maths is [Kestrel](https://github.com/maxjcarlino/Kestrel) (MIT), used unchanged.
+- **Pick the cofactor by eye.** On the Markers step, see each marker's histogram at different cofactors before choosing.
 - **Annotate, then extend.** After the first report, name the clusters (in the Explorer or in `MARMOT_Cluster_Labels.xlsx`), and MARMOT redraws the report with a *Labelled populations* tab: populations, a map, a marker heatmap, each sample's share of each population, and DA and DS per population. Nothing is clustered again. Clusters with the same name merge, a blank keeps a cluster, `drop` leaves one out. The desktop app has an **Annotate & extend** tab, and the Explorer saves names straight into the labels sheet.
 - **Cluster markers.** A new table in the report (its own *Cluster Markers* tab under Cluster Analysis, with a dot plot of every cluster against every marker above the table) and a new file, `Cluster_Markers.xlsx`, say which markers set each cluster apart: every cluster against all other cells, in the manner of Seurat's `FindAllMarkers`. For each cluster and marker it gives the difference in median expression, the AUC (the chance that a cell of the cluster has more of the marker than a cell from elsewhere), the number of samples that agree, and an adjusted p-value with samples as replicates (three or more samples). It works with one condition too. For markers used for clustering the p-value only describes the clusters. Other results unchanged.
 - **Batch correction with Harmony** (`batchColumn`). The cells' positions are corrected before clustering and dimension reduction; batch enters the DA and DS models; marker values are never changed. A *Batch correction* report tab shows the maps before and after. The design is checked before anything runs, in the pipeline and in the desktop app.
@@ -75,5 +78,6 @@
 
 ## Internal
 
+- The pre-release desktop app installs MARMOT from the `v2` branch (`MARMOT_GIT_REF` in `tauri-app/src-tauri/src/commands/install.rs`) with plain R, so no compiler is needed. To be switched to the released package at release.
 - A reference-run safety net (results fingerprints compared cell by cell), and pipeline render tests.
 - The pipeline QMD was reorganised chunk by chunk, with every change reviewed.

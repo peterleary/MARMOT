@@ -1,0 +1,48 @@
+# MARMOT in the browser (private beta): the MARMOT image, plus the web app.
+#
+# Builds on the MARMOT 2 image (R, every package, Quarto, pixi), so build that
+# first (docker/Dockerfile, tag marmot-v2-beta), then, from the repository
+# root (the build folder is tauri-app/, the app's code):
+#   docker build -f docker/Dockerfile.web -t marmot-web-beta tauri-app/
+#
+# Run (the work folder holds uploads and results; give each user their own):
+#   docker run --rm -p 3838:3838 -v /some/writable/folder:/work marmot-web-beta
+# then open http://<host>:3838
+
+ARG BASE=marmot-v2-beta
+
+# ── 1. The screens (Svelte), built to static files ──────────────────────
+FROM node:20-bookworm-slim AS screens
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY . ./
+# Relative links (./assets/...): ShinyProxy serves the app under a sub-path
+RUN npx vite build --base=./ --outDir /build/dist
+
+# ── 2. The web server (Rust), without Tauri ─────────────────────────────
+FROM rust:1-bookworm AS server
+WORKDIR /build
+COPY src-tauri/ ./
+RUN cargo build --release --locked --no-default-features --features web --bin marmot-web
+
+# ── 3. MARMOT, plus the two ─────────────────────────────────────────────
+FROM ${BASE}
+COPY --from=screens /build/dist /opt/marmot-web/dist
+COPY --from=server /build/target/release/marmot-web /usr/local/bin/marmot-web
+
+ENV MARMOT_WEB_PORT=3838 \
+    MARMOT_WEB_STATIC=/opt/marmot-web/dist \
+    MARMOT_WEB_WORK=/work \
+    HOME=/tmp \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=Europe/Zurich
+# Midnight for the nightly clear-out is Zurich's midnight: stop the build if
+# the time-zone data is missing (the clock would quietly fall back to UTC)
+RUN test -e /usr/share/zoneinfo/Europe/Zurich || (echo "tzdata missing: install it in the base image" && exit 1)
+RUN mkdir -p /work && chmod 777 /work
+# The blank metadata template, for the Welcome page's download link
+RUN cp "$(Rscript -e 'cat(system.file("pipeline", "MARMOT_Metadata.xlsx", package = "MARMOT"))')" /opt/marmot-web/dist/MARMOT_Metadata.xlsx
+EXPOSE 3838
+CMD ["marmot-web"]

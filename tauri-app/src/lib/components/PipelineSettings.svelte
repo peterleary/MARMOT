@@ -1,5 +1,5 @@
 <script>
-  import { invoke } from "@tauri-apps/api/core";
+  import { invoke } from "../platform.js";
   import { metadata, updateSetting, getSettingValue } from "../stores/metadata.js";
   import { packageStatus } from "../stores/pipeline.js";
   import { FIELD_DEFINITIONS, SETTING_GROUPS, PACKAGE_REQUIREMENTS } from "../utils/defaults.js";

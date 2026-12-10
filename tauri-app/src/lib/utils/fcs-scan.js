@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../platform.js";
 import { get } from "svelte/store";
 import { metadata, isDirty, fcsFolder } from "../stores/metadata.js";
 

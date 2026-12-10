@@ -5,6 +5,8 @@ description = "MARMOT Pipeline Desktop GUI"
 authors = ["Peter Leary"]
 license = "GPL-3.0-or-later"
 edition = "2021"
+# The app is marmot-gui (with two programs here, Tauri must be told which to bundle)
+default-run = "marmot-gui"
 
 [lib]
 name = "marmot_gui_lib"
@@ -13,10 +15,39 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# The desktop app: a Tauri window showing the web app, served by the web
+# server running inside the app itself ("local mode"). On by default, so
+# `cargo tauri build` needs no flags.
+default = ["local"]
+local = ["desktop", "web"]
+# Tauri alone. The app needs both, so build it with `local`.
+desktop = ["dep:tauri", "dep:tauri-plugin-dialog"]
+# The web server for the browser version (marmot-web), without Tauri:
+#   cargo build --release --no-default-features --features web --bin marmot-web
+web = ["dep:axum", "dep:tower-http", "dep:tokio-stream", "dep:tokio-util", "dep:zip", "dep:hyper-util", "dep:tokio-tungstenite", "dep:futures-util"]
+
+[[bin]]
+name = "marmot-gui"
+path = "src/main.rs"
+required-features = ["local"]
+
+[[bin]]
+name = "marmot-web"
+path = "src/bin/marmot-web.rs"
+required-features = ["web"]
+
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
-tauri-plugin-shell = "2"
+tauri = { version = "2", features = [], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+axum = { version = "0.7", features = ["multipart", "ws"], optional = true }
+tower-http = { version = "0.5", features = ["fs"], optional = true }
+tokio-stream = { version = "0.1", features = ["sync"], optional = true }
+tokio-util = { version = "0.7", features = ["io"], optional = true }
+zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"], optional = true }
+tokio-tungstenite = { version = "0.24", optional = true }
+futures-util = { version = "0.3", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 calamine = "0.26"

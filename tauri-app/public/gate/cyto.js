@@ -1,0 +1,600 @@
+// The cytometry side of the gate helper. Every piece of maths that decides which cell is in or
+// out is Kestrel's (vendored unchanged under ./vendor/kestrel). This file only wires it together:
+// which files are loaded, which scale each channel is drawn on, the cascade of gates, and what
+// gets written out. See NOTES.md for the list of Kestrel functions used and why.
+
+import { parseFCS, classifyChannel, keywordGetter } from './vendor/kestrel/src/core/fcs-parse.js';
+import { writeFCS } from './vendor/kestrel/src/core/fcs-write.js';
+import { makeTransform, normalizeSpec } from './vendor/kestrel/src/core/transforms.js';
+import { estimateLogicleW } from './vendor/kestrel/src/core/logicle.js';
+import { evaluateGate, polygonToScale, ROOT, EDGE_LO, EDGE_HI } from './vendor/kestrel/src/core/gates.js';
+import { autoPregate, findLiveThreshold, findCells, smooth1d, simplifyPolygon, guessPregateChannels } from './vendor/kestrel/src/core/autogate.js';
+import { exportGatingML } from './vendor/kestrel/src/core/gatingml.js';
+
+export const KESTREL_COMMIT = '05f0c7b';
+const SUGGEST_MAX = 200000;          // events a suggestion is worked out from (Kestrel's own app uses the same number)
+const KEEP_SPILLOVER_KEYWORD = true; // carry the original $SPILLOVER text into the gated files, untouched and unused
+const VIABILITY = /viab|live|dead|zombie|fvs/i;
+
+export const S = {
+  samples: [],     // { name, stem, parsed, N, index, root, pops[], popVer[], gate{}, sug{}, flag{}, moved{}, cut{} }
+  channels: [],    // channels every loaded file has: { name, label, kind }
+  specs: {},       // channel name -> Kestrel scale spec, shared by all samples
+  steps: [],       // the cascade: { id, name, x, y, side, kind, axis }
+  notes: [],       // things the user should know about the files
+  setupNotes: [],  // things the user should know about the default gates
+  nextId: 1,
+  started: false,
+};
+
+// ---------------------------------------------------------------- files
+
+export function addSample(fileName, buffer) {
+  // applyGain false: Kestrel would otherwise divide every value by $PnG. We never alter values.
+  // parseFCS reports $SPILLOVER in its result but does not apply it; nothing here ever does.
+  const parsed = parseFCS(buffer, { applyGain: false });
+  // Kestrel reads every value into a 32-bit decimal and writes it back as one. That keeps a
+  // single-precision file, and whole numbers of up to 24 bits, exactly. Anything it would alter is
+  // turned away here, before any gate is drawn: the read-back check below could not catch it, as it
+  // compares with the values as read.
+  const inexact = [];
+  if (parsed.channels.some((c) => c.type === 'D')) inexact.push('it stores its values in double precision ($DATATYPE D)');
+  if (parsed.channels.some((c) => c.type === 'I' && typeof c.bits === 'number' && c.bits > 24)) inexact.push('it has integer channels of more than 24 bits');
+  if (parsed.channels.some((c) => c.logAmplified)) inexact.push('it has log-amplified integer channels ($PnE)');
+  if (inexact.length) {
+    const e = new Error(`${fileName} can't be gated here, because ${inexact.join(' and ')}. The gate helper could not keep those values exactly, so this file has to be gated elsewhere.`);
+    e.rejected = true;
+    throw e;
+  }
+  const index = new Map();
+  const dupes = [];
+  parsed.channels.forEach((c, i) => { if (index.has(c.name)) dupes.push(c.name); else index.set(c.name, i); });
+  const root = new Uint32Array(parsed.nEvents);
+  for (let i = 0; i < root.length; i++) root[i] = i;
+  const s = {
+    name: fileName, stem: fileName.replace(/\.fcs$/i, ''), parsed, N: parsed.nEvents, index, root,
+    scaledCache: new Map(), pops: [], popVer: [], gate: {}, sug: {}, flag: {}, moved: {}, cut: {}, warnings: [],
+  };
+  for (const w of parsed.warnings || []) s.warnings.push(w);
+  if (dupes.length) s.warnings.push(`has more than one channel called ${dupes.join(', ')}. Only the first of each is used for gating.`);
+  if (parsed.channels.some((c) => c.gain && c.gain !== 1)) s.warnings.push('has an amplifier gain ($PnG) on some channels. The values are used as stored, not divided by the gain.');
+  const at = S.samples.findIndex((t) => t.name === fileName);
+  if (at >= 0) S.samples[at] = s; else S.samples.push(s);
+  return s;
+}
+
+const col = (s, ch) => { const i = s.index.get(ch); return i === undefined ? null : s.parsed.columns[i]; };
+export const chan = (name) => S.channels.find((c) => c.name === name) || null;
+export const chanLabel = (name) => { const c = chan(name); return c && c.label ? `${c.label} (${c.name})` : name; };
+export const tf = (name) => makeTransform(S.specs[name]);
+const isScatter = (c) => !!c && c.kind === 'scatter';
+const isFluor = (c) => !!c && (c.kind === 'fluor' || c.kind === 'mass');
+
+function niceCeil(v) {
+  if (!(v > 0)) return 1;
+  const e = Math.pow(10, Math.floor(Math.log10(v)));
+  const m = v / e;
+  for (const k of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m <= k * (1 + 1e-12)) return k * e;
+  return 10 * e;
+}
+
+function evenly(arr, max) {   // the same even thinning Kestrel uses for its scale suggestions
+  if (arr.length <= max) return arr;
+  const out = new Float32Array(max);
+  const step = arr.length / max;
+  for (let i = 0; i < max; i++) out[i] = arr[Math.floor(i * step)];
+  return out;
+}
+
+/** Work out the shared channel list, marker labels and one scale per channel from the loaded files. */
+export function rebuildChannels() {
+  S.notes = [];
+  S.channels = [];
+  S.specs = {};
+  if (!S.samples.length) return;
+  for (const s of S.samples) for (const w of s.warnings) S.notes.push(`${s.name} ${w}`);
+  const first = S.samples[0];
+  const seen = new Set();
+  const missing = new Set();
+  const clash = [];
+  for (const s of S.samples) for (const c of s.parsed.channels) if (!S.samples.every((t) => t.index.has(c.name))) missing.add(c.name);
+  for (const c0 of first.parsed.channels) {
+    if (seen.has(c0.name) || missing.has(c0.name)) continue;
+    seen.add(c0.name);
+    const labels = S.samples.map((s) => s.parsed.channels[s.index.get(c0.name)].label).filter((l) => l);
+    const label = labels.length ? labels[0] : '';
+    if (new Set(labels).size > 1) clash.push(`${c0.name} (${Array.from(new Set(labels)).join(' or ')})`);
+    S.channels.push({ name: c0.name, label, kind: classifyChannel(c0.name, label) });
+  }
+  if (missing.size) S.notes.push(`Not every file has these channels, so they are left out of the pickers. ${Array.from(missing).join(', ')}.`);
+  if (clash.length) S.notes.push(`The files disagree about the marker on some channels. The first file's name is shown. ${clash.join('; ')}.`);
+  const unlabelled = S.samples.filter((s) => s.parsed.channels.every((c) => !c.label)).map((s) => s.name);
+  if (unlabelled.length && unlabelled.length < S.samples.length) S.notes.push(`${unlabelled.join(', ')} ${unlabelled.length > 1 ? 'have' : 'has'} no marker names, so the marker names of the other files are shown for the same channels.`);
+
+  for (const c of S.channels) {
+    const per = S.samples.map((s) => s.parsed.channels[s.index.get(c.name)]);
+    const dmax = Math.max(...per.map((p) => p.max));
+    const dmin = Math.min(...per.map((p) => p.min));
+    let spec;
+    if (c.kind === 'fluor') {
+      // As Kestrel's own screen does for a fluorescence channel (src/ui/state/derived.js, defaultSpec):
+      // logicle, T from $PnR, M 4.5, A 0, W estimated from the data and kept between 0.3 and 2.
+      const ranges = per.map((p) => p.range).filter((r) => r > 1);
+      const T = ranges.length ? Math.max(...ranges) : niceCeil(dmax > 0 ? dmax : 262144);
+      const parts = S.samples.map((s) => evenly(col(s, c.name), 40000));
+      const pooled = new Float32Array(parts.reduce((t, p) => t + p.length, 0));
+      let o = 0;
+      for (const p of parts) { pooled.set(p, o); o += p.length; }
+      let W = 0.5;
+      try { W = estimateLogicleW(pooled, T, 4.5, 0); } catch (e) { W = 0.5; }
+      spec = { type: 'logicle', T, W: Math.min(2, Math.max(0.3, Number.isFinite(W) ? W : 0.5)), M: 4.5, A: 0 };
+    } else if (c.kind === 'mass') {
+      spec = { type: 'arcsinh', cofactor: 5, max: niceCeil(Math.max(100, dmax * 1.5)), min: -10 };
+    } else {
+      // The top of a linear axis comes from the bulk of the events (the 99.9% point, with a little room),
+      // not from the single largest one, which would squash the cells into the bottom of the plot.
+      // Events beyond it are drawn, and counted, on the edge.
+      const parts = S.samples.map((s) => Array.from(evenly(col(s, c.name), 40000)));
+      const pooled = [].concat(...parts).filter(Number.isFinite).sort((a, b) => a - b);
+      const top = pooled.length ? pooled[Math.min(pooled.length - 1, Math.floor(0.999 * pooled.length))] * 1.05 : dmax;
+      spec = { type: 'linear', min: c.kind === 'scatter' || !(dmin < 0) ? 0 : -niceCeil(-dmin), max: niceCeil(top > 0 ? Math.min(top, dmax) : dmax) };
+    }
+    S.specs[c.name] = normalizeSpec(spec);
+  }
+}
+
+// ---------------------------------------------------------------- populations
+
+export function scaled(s, ch) {
+  const t = tf(ch);
+  let c = s.scaledCache.get(ch);
+  if (!c || c.key !== t.key) {
+    const raw = col(s, ch);
+    if (!raw) return null;
+    c = { key: t.key, arr: t.scaleArray(raw) };
+    s.scaledCache.set(ch, c);
+  }
+  return c.arr;
+}
+
+function ctxOf(s) {
+  return { values: (ch) => col(s, ch), scaled: (ch) => scaled(s, ch), transform: (ch) => tf(ch), pop: () => null, N: s.N };
+}
+
+/**
+ * Which of the parent's events are inside the polygon. Kestrel's evaluateGate, polygon type, tested
+ * on the display scale. The gate is handed over without its own "scale" field, which is Kestrel's
+ * path for a gate drawn on a plot: events beyond the end of an axis count as sitting on its edge.
+ */
+export function insideGate(s, st, poly, parent) {
+  return evaluateGate({ id: st.id, name: st.name, parent: ROOT, type: 'polygon', x: st.x, y: st.y, polygon: poly }, parent, ctxOf(s));
+}
+
+/** The same question asked the strict Gating-ML way (no piling up on the axis edge). Only used to report the difference. */
+function insideGateStrict(s, st, poly, parent) {
+  const g = { id: st.id, name: st.name, parent: ROOT, type: 'polygon', x: st.x, y: st.y, polygon: poly, scale: { x: S.specs[st.x], y: S.specs[st.y] } };
+  const ctx = { ...ctxOf(s), scaledWith: (ch) => scaled(s, ch), transformFor: (spec) => makeTransform(spec) };
+  return evaluateGate(g, parent, ctx);
+}
+
+export const parentPop = (s, i) => (i > 0 ? s.pops[i - 1] : s.root);
+export const parentVer = (s, i) => (i > 0 ? s.popVer[i - 1] : 0);
+export const kept = (s, i) => ({ before: parentPop(s, i).length, after: s.pops[i].length });
+
+function setPop(s, i, arr) {
+  const old = s.pops[i];
+  let same = !!old && old.length === arr.length;
+  if (same) for (let k = 0; k < arr.length; k++) if (old[k] !== arr[k]) { same = false; break; }
+  if (!same) { s.pops[i] = arr; s.popVer[i] = (s.popVer[i] || 0) + 1; }
+}
+
+// ---------------------------------------------------------------- where the marmots would draw a gate
+
+const scatterFamily = (n) => n.replace(/[-_ ]?[AHW]$/i, '').toUpperCase();
+const scatterSuffix = (n) => { const m = /[-_ ]?([AHW])$/i.exec(n); return m ? m[1].toUpperCase() : ''; };
+
+/** What sort of suggestion fits this pair of channels. */
+export function gateKind(st) {
+  const cx = chan(st.x), cy = chan(st.y);
+  if (isScatter(cx) && isScatter(cy)) {
+    const sx = scatterSuffix(st.x), sy = scatterSuffix(st.y);
+    if (scatterFamily(st.x) === scatterFamily(st.y) && ((sx === 'A' && sy === 'H') || (sx === 'H' && sy === 'A'))) return { kind: 'line', axis: '' };
+    const fx = /^FSC/i.test(st.x), fy = /^FSC/i.test(st.y), ssx = /^SSC/i.test(st.x), ssy = /^SSC/i.test(st.y);
+    if (sx === sy && ((fx && ssy) || (ssx && fy))) return { kind: 'cells', axis: '' };
+    return { kind: 'none', axis: '' };
+  }
+  const axis = isFluor(cx) ? 'x' : isFluor(cy) ? 'y' : '';
+  if (!axis) return { kind: 'none', axis: '' };
+  const c = axis === 'x' ? cx : cy;
+  return { kind: VIABILITY.test(c.label || '') || VIABILITY.test(c.name) ? 'live' : 'gap', axis };
+}
+
+function thin(idx, max) {
+  if (idx.length <= max) return idx;
+  const out = new Uint32Array(max);
+  const step = idx.length / max;
+  for (let i = 0; i < max; i++) out[i] = idx[Math.floor(i * step)];
+  return out;
+}
+function gather(s, ch, idx) {
+  const a = scaled(s, ch);
+  const out = new Float32Array(idx.length);
+  for (let k = 0; k < idx.length; k++) out[k] = a[idx[k]];
+  return out;
+}
+const c01 = (v) => (v > 0 ? (v < 1 ? v : 1) : 0);
+function quantile01(vals, q) {   // of scale values, with off-axis events counted on the edge
+  if (!vals.length) return 0.5;
+  const t = Float32Array.from(vals, c01).sort();
+  return t[Math.min(t.length - 1, Math.floor(q * t.length))];
+}
+function median(a) {
+  const t = a.slice().sort((p, q) => p - q), m = t.length >> 1;
+  return t.length % 2 ? t[m] : (t[m - 1] + t[m]) / 2;
+}
+
+/**
+ * The marmots' own bit: the valley between the two main clouds of one channel, on its display scale.
+ * Returns NaN when there are not really two. (Kestrel has no general routine for this; its
+ * findLiveThreshold is written for a viability dye. Kestrel's smooth1d does the smoothing.)
+ */
+function valley(v) {
+  const n = v.length;
+  if (n < 50) return NaN;
+  const B = 256;
+  const h = new Float64Array(B);
+  for (let i = 0; i < n; i++) { const x = v[i]; if (x >= 0 && x < 1) h[Math.min(B - 1, (x * B) | 0)]++; }
+  const hs = smooth1d(h, 3);
+  let top = 0;
+  for (let i = 0; i < B; i++) if (hs[i] > top) top = hs[i];
+  if (!(top > 0)) return NaN;
+  const peaks = [];
+  for (let i = 1; i < B - 1; i++) if (hs[i] >= 0.02 * top && hs[i] > hs[i - 1] && hs[i] >= hs[i + 1]) peaks.push(i);
+  if (peaks.length < 2) return NaN;
+  peaks.sort((p, q) => hs[q] - hs[p]);
+  const p1 = peaks[0];
+  for (const p2 of peaks.slice(1)) {   // the tallest other hump with a proper dip in between
+    const a = Math.min(p1, p2), b = Math.max(p1, p2);
+    let m = a;
+    for (let i = a; i <= b; i++) if (hs[i] < hs[m]) m = i;
+    if (hs[m] > 0.6 * Math.min(hs[p1], hs[p2])) continue;
+    const cut = (m + 0.5) / B;
+    let below = 0;
+    for (let i = 0; i < n; i++) if (v[i] < cut) below++;
+    if (below / n < 0.02 || below / n > 0.98) continue;
+    return cut;
+  }
+  return NaN;
+}
+
+/** A rectangle in scale space, as data-unit corners. Edges at EDGE_LO / EDGE_HI sit just beyond the axis. */
+function rectPoly(axis, a0, a1, tx, ty) {
+  const b0 = EDGE_LO, b1 = EDGE_HI;
+  const pts = axis === 'x' ? [[a0, b0], [a1, b0], [a1, b1], [a0, b1]] : [[b0, a0], [b1, a0], [b1, a1], [b0, a1]];
+  return pts.map(([px, py]) => [tx.inverse(px), ty.inverse(py)]);
+}
+
+/** When there is nothing to suggest: a box round the middle of the cells. */
+function boxPoly(xs, ys, tx, ty) {
+  const few = xs.length < 3;
+  const x0 = few ? 0.25 : quantile01(xs, 0.02), x1 = few ? 0.75 : quantile01(xs, 0.98);
+  const y0 = few ? 0.25 : quantile01(ys, 0.02), y1 = few ? 0.75 : quantile01(ys, 0.98);
+  const pad = (a, b) => (b - a < 0.02 ? [Math.max(0, a - 0.02), Math.min(1, b + 0.02)] : [a, b]);
+  const [px0, px1] = pad(x0, x1), [py0, py1] = pad(y0, y1);
+  return [[px0, py0], [px1, py0], [px1, py1], [px0, py1]].map(([px, py]) => [tx.inverse(px), ty.inverse(py)]);
+}
+
+const TOO_FEW = 'Too few cells reach this gate for the marmots to suggest anything. The box is only a placeholder.';
+
+function suggest(i) {
+  const st = S.steps[i];
+  const k = gateKind(st);
+  st.kind = k.kind;
+  st.axis = k.axis;
+  const tx = tf(st.x), ty = tf(st.y);
+  const per = S.samples.map((s) => {
+    const idx = thin(parentPop(s, i), SUGGEST_MAX);
+    return { s, n: idx.length, xs: gather(s, st.x, idx), ys: gather(s, st.y, idx) };
+  });
+  const fallback = (p, why) => { p.s.sug[st.id] = boxPoly(p.xs, p.ys, tx, ty); p.s.flag[st.id] = why; p.s.cut[st.id] = null; };
+
+  if (st.kind === 'line') {
+    // Kestrel's autoPregate, singlets step only: findSingletRatio finds the ridge of height / area,
+    // and autoPregate turns it into a band-shaped polygon in data units.
+    const xIsArea = scatterSuffix(st.x) === 'A';
+    const bothLinear = S.specs[st.x].type === 'linear' && S.specs[st.y].type === 'linear';
+    for (const p of per) {
+      if (p.n < 50) { fallback(p, TOO_FEW); continue; }
+      const cols = { fscA: xIsArea ? p.xs : p.ys, fscH: xIsArea ? p.ys : p.xs };
+      const res = autoPregate(cols, { fscA: xIsArea ? tx : ty, fscH: xIsArea ? ty : tx }, { cells: false, singlets: true, live: false });
+      if (!res.singlets) { fallback(p, 'The marmots could not find the line of single cells here. Please draw the gate yourself.'); continue; }
+      let poly = res.singlets.polygon.map(([a, h]) => (xIsArea ? [a, h] : [h, a]));
+      if (bothLinear && poly.length > 4) {
+        // On two linear axes the band's edges are straight, so its in-between corners lie on the line
+        // between their neighbours. Kestrel's simplifyPolygon drops exactly those, leaving four corners to drag.
+        const tagged = polygonToScale(poly, tx, ty).map((q, j) => [q[0], q[1], j]);
+        poly = simplifyPolygon(tagged, 4).map((q) => poly[q[2]]);
+      }
+      p.s.sug[st.id] = poly;
+      p.s.cut[st.id] = { ratio_low: res.singlets.ratio.lo, ratio_high: res.singlets.ratio.hi, ratio_mode: res.singlets.ratio.mode };
+      p.s.flag[st.id] = res.singlets.kept < 0.5 ? 'Fewer than half of the cells lie on the line of single cells here. Worth a look.' : '';
+    }
+    return;
+  }
+
+  if (st.kind === 'cells') {
+    // Kestrel's findCells: forward scatter first, side scatter second, both on the display scale.
+    const xIsF = /^FSC/i.test(st.x);
+    for (const p of per) {
+      if (p.n < 50) { fallback(p, TOO_FEW); continue; }
+      const r = findCells(xIsF ? p.xs : p.ys, xIsF ? p.ys : p.xs);
+      if (!r.polygon || r.polygon.length < 3) { fallback(p, 'The marmots could not find the main cloud of cells here. Please draw the gate yourself.'); continue; }
+      p.s.sug[st.id] = r.polygon.map(([f, sd]) => (xIsF ? [tx.inverse(f), ty.inverse(sd)] : [tx.inverse(sd), ty.inverse(f)]));
+      p.s.cut[st.id] = { debris_threshold_scale: r.threshold };
+      p.s.flag[st.id] = '';
+    }
+    return;
+  }
+
+  if (st.kind === 'live' || st.kind === 'gap') {
+    const dim = st.side === 'auto' ? st.kind === 'live' : st.side === 'dim';
+    const along = per.map((p) => (st.axis === 'x' ? p.xs : p.ys));
+    const cuts = along.map((v, j) => {
+      if (per[j].n < 50) return NaN;
+      if (st.kind === 'gap') return valley(v);
+      const t = findLiveThreshold(v);   // Kestrel: where the dim, living cells run out (scale units)
+      return t === null ? NaN : t;
+    });
+    const good = cuts.filter((c) => !Number.isNaN(c));
+    // No sample shows two clouds: there is nothing to go on, so the gate keeps every cell until it is drawn by hand.
+    // A placeholder must never remove cells.
+    const shared = good.length ? median(good) : (dim ? EDGE_HI : EDGE_LO);
+    per.forEach((p, j) => {
+      const none = Number.isNaN(cuts[j]);
+      const cut = none ? shared : cuts[j];
+      p.s.sug[st.id] = rectPoly(st.axis, dim ? EDGE_LO : cut, dim ? cut : EDGE_HI, tx, ty);
+      p.s.cut[st.id] = { edge_scale: cut, edge_value: (st.axis === 'x' ? tx : ty).inverse(cut), found_in_this_sample: !none, keeps: dim ? 'dim side' : 'bright side' };
+      let below = 0;
+      for (let q = 0; q < along[j].length; q++) if (along[j][q] < cut) below++;
+      const keptShare = p.n ? (dim ? below : p.n - below) / p.n : 0;
+      let flag = '';
+      if (p.n < 50) flag = TOO_FEW;
+      else if (!good.length) flag = 'The marmots see only one cloud in every sample for this channel, so this gate keeps every cell for now. Please draw it yourself.';
+      else if (none) flag = "The marmots see only one cloud here. The gate's edge is borrowed from the other samples." + (dim ? ' There may simply be hardly any bright cells.' : '');
+      else if (Math.abs(cut - shared) > 0.08) flag = "This gate sits some way from the other samples'. Worth a look. A different staining day, or a population in between?";
+      else if (st.kind === 'live' && keptShare < 0.5) flag = 'Fewer than half of the cells are on the side this gate keeps. Worth a look.';
+      p.s.flag[st.id] = flag;
+    });
+    return;
+  }
+
+  for (const p of per) fallback(p, p.n < 50 ? TOO_FEW : 'The marmots have no suggestion for this pair of channels. The box holds the middle of the cells. Please draw the gate yourself.');
+}
+
+export const copyPoly = (p) => p.map((v) => v.slice());
+
+/** Ask the marmots again from gate `from` onwards. Gates you moved stay where you put them. */
+export function setup(from) {
+  for (let i = Math.max(0, from); i < S.steps.length; i++) {
+    const st = S.steps[i];
+    suggest(i);
+    for (const s of S.samples) {
+      if (!s.moved[st.id] || !s.gate[st.id]) { s.gate[st.id] = copyPoly(s.sug[st.id]); s.moved[st.id] = false; }
+      setPop(s, i, insideGate(s, st, s.gate[st.id], parentPop(s, i)));
+    }
+  }
+  for (const s of S.samples) { s.pops.length = S.steps.length; s.popVer.length = S.steps.length; }
+}
+
+function samePoly(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((p, i) => Math.abs(p[0] - b[i][0]) <= 1e-9 * Math.max(1, Math.abs(b[i][0])) && Math.abs(p[1] - b[i][1]) <= 1e-9 * Math.max(1, Math.abs(b[i][1])));
+}
+
+/** A gate was edited for these samples: note whether it still is the suggestion, recount, and let the later gates follow. */
+export function commitGate(i, samples) {
+  const st = S.steps[i];
+  for (const s of samples) {
+    s.moved[st.id] = !samePoly(s.gate[st.id], s.sug[st.id]);
+    setPop(s, i, insideGate(s, st, s.gate[st.id], parentPop(s, i)));
+  }
+  setup(i + 1);
+}
+
+/** Channels changed: forget the hand-drawn versions of this gate and ask again. */
+export function redoGate(i) {
+  const st = S.steps[i];
+  for (const s of S.samples) s.moved[st.id] = false;
+  setup(i);
+}
+
+export function addGate() {
+  const used = S.steps.flatMap((t) => [t.x, t.y]);
+  const fl = S.channels.filter(isFluor), sc = S.channels.filter(isScatter);
+  const x = (fl.find((c) => !used.includes(c.name)) || fl[0] || S.channels[0]).name;
+  const g = guessPregateChannels(S.channels);
+  const y = [g.sscA, sc[0] && sc[0].name, ...S.channels.map((c) => c.name)].find((n) => n && n !== x);
+  const id = 'g' + S.nextId;
+  S.steps.push({ id, name: 'Gate ' + S.nextId, x, y, side: 'auto', kind: '', axis: '' });
+  S.nextId++;
+  setup(S.steps.length - 1);
+}
+
+export function removeGate(i) {
+  const [st] = S.steps.splice(i, 1);
+  for (const s of S.samples) {
+    for (const k of ['gate', 'sug', 'flag', 'moved', 'cut']) delete s[k][st.id];
+    s.pops.splice(i, 1);
+    s.popVer.splice(i, 1);
+  }
+  setup(i);
+}
+
+/** First load: the usual three gates, where their channels can be found. After that: keep the cascade, drop what no longer fits. */
+export function startOrRefresh() {
+  rebuildChannels();
+  if (!S.samples.length) return;
+  if (!S.started) {
+    S.started = true;
+    S.setupNotes = [];
+    const g = guessPregateChannels(S.channels);   // Kestrel's own guess at FSC-A, FSC-H and SSC-A by name
+    const stains = S.channels.filter((c) => c.kind !== 'scatter' && c.kind !== 'time');
+    const viab = stains.find((c) => VIABILITY.test(c.label || '')) || stains.find((c) => VIABILITY.test(c.name));
+    const isCD45 = (t) => /^cd45(?![a-z0-9])/i.test(String(t || '').trim());
+    const cd45 = stains.find((c) => isCD45(c.label)) || stains.find((c) => isCD45(c.name));
+    const add = (name, x, y) => { S.steps.push({ id: 'g' + S.nextId, name, x, y, side: 'auto', kind: '', axis: '' }); S.nextId++; };
+    if (g.fscA && g.fscH) add('Singlets', g.fscA, g.fscH);
+    else S.setupNotes.push('The marmots could not find FSC-A and FSC-H, so there is no Singlets gate to start with.');
+    if (viab && g.fscA) add('Live', viab.name, g.fscA);
+    else S.setupNotes.push(viab ? 'The marmots could not find FSC-A, so there is no Live gate to start with.' : 'The marmots could not find a viability dye among the marker names, so there is no Live gate to start with. Add one with "+ Add a gate" if you have one.');
+    if (cd45 && g.sscA) add('CD45+', cd45.name, g.sscA);
+    else S.setupNotes.push(cd45 ? 'The marmots could not find SSC-A, so there is no CD45+ gate to start with.' : 'The marmots could not find a channel labelled CD45, so there is no CD45+ gate to start with.');
+  } else {
+    for (let i = S.steps.length - 1; i >= 0; i--) {
+      const st = S.steps[i];
+      if (chan(st.x) && chan(st.y)) continue;
+      S.setupNotes.push(`The gate "${st.name}" was removed, because not every file has its channels.`);
+      S.steps.splice(i, 1);
+    }
+  }
+  for (const s of S.samples) { s.pops = []; s.popVer = s.popVer || []; }
+  setup(0);
+}
+
+// ---------------------------------------------------------------- writing out
+
+function restoredKeywords(parsed) {
+  // Kestrel's writer rebuilds the per-channel keywords and keeps only $PnN, $PnS, $PnB, $PnE, $PnR, $PnV and $PnD.
+  // Everything else the original said about a channel ($PnTYPE, $PnG, PnDISPLAY ...) is handed back through the
+  // writer's own "extra" argument, word for word. $PnB, $PnE and $PnDATATYPE describe how the numbers are
+  // stored, so the writer's values stand.
+  const get = keywordGetter(parsed.keywords);
+  const allFloat = String(get('$DATATYPE') || '').trim().toUpperCase() === 'F' && parsed.channels.every((c) => c.type === 'F');
+  const out = {};
+  for (const [k, v] of Object.entries(parsed.keywords)) {
+    if (v === undefined || v === null) continue;
+    const K = k.toUpperCase();
+    const m = /^(\$?)P(\d+)([A-Z_]+)$/.exec(K);
+    if (m) {
+      if (m[1] === '$' && ['N', 'B', 'E', 'DATATYPE'].includes(m[3])) continue;
+      if (m[1] === '$' && m[3] === 'R' && !allFloat) continue;
+      out[m[1] === '$' ? K : k] = v;
+    } else if (KEEP_SPILLOVER_KEYWORD && ['$SPILLOVER', 'SPILL', '$SPILL', 'SPILLOVER'].includes(K)) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function sameBits(a, b) { return a === b || (a !== a && b !== b); }
+
+/**
+ * Read a file we just wrote back in and compare it, value for value, with the events it should hold,
+ * as they were read into memory. It proves the writing and the choice of events. It does not prove that
+ * the values in memory are the ones in the original file: that holds because only files Kestrel reads
+ * exactly are let in (see addSample).
+ */
+function checkWritten(bytes, s, idx) {
+  const back = parseFCS(bytes, { applyGain: false });
+  if (back.nEvents !== idx.length) return `holds ${back.nEvents} events, expected ${idx.length}`;
+  if (back.channels.length !== s.parsed.channels.length) return `has ${back.channels.length} channels, expected ${s.parsed.channels.length}`;
+  let bad = 0;
+  for (let p = 0; p < back.channels.length; p++) {
+    if (back.channels[p].name !== s.parsed.channels[p].name) return `channel ${p + 1} is called ${back.channels[p].name}, expected ${s.parsed.channels[p].name}`;
+    const a = back.columns[p], b = s.parsed.columns[p];
+    for (let k = 0; k < idx.length; k++) if (!sameBits(a[k], b[idx[k]])) bad++;
+  }
+  return bad ? `${bad} values differ from the original` : '';
+}
+
+/**
+ * The gated file's name for each sample, in the order of S.samples. Two that would come out the same
+ * (a.fcs and a.FCS), or the same as a name already `taken`, are numbered, so no file replaces another.
+ */
+function gatedNames(taken) {
+  const used = new Set(taken.map((n) => n.toLowerCase()));
+  return S.samples.map((s) => {
+    let name = `${s.stem}_gated.fcs`;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${s.stem}_gated_${n}.fcs`;
+    used.add(name.toLowerCase());
+    return name;
+  });
+}
+
+/**
+ * The MARMOT_* keywords for a gated file. A file that was gated here before keeps its first record:
+ * where it came from and how many events it had before any gating. The new gates are added after the
+ * earlier ones.
+ */
+function gateKeywords(s, gateNames) {
+  const get = keywordGetter(s.parsed.keywords);
+  const key = (K) => Object.keys(s.parsed.keywords).find((k) => k.toUpperCase() === K) || K;   // the file's own spelling, so it is replaced, not doubled
+  const has = (K) => { const v = get(K); return v !== undefined && v !== null && String(v).trim() !== ''; };
+  const out = { [key('MARMOT_GATES')]: has('MARMOT_GATES') ? `${String(get('MARMOT_GATES')).trim()} / ${gateNames}` : gateNames, [key('MARMOT_GATE_ENGINE')]: `Kestrel ${KESTREL_COMMIT}` };
+  if (!has('MARMOT_GATED_FROM')) out[key('MARMOT_GATED_FROM')] = s.name;
+  if (!has('MARMOT_EVENTS_BEFORE_GATING')) out[key('MARMOT_EVENTS_BEFORE_GATING')] = s.N;
+  return out;
+}
+
+/**
+ * Everything "Gate and carry on" writes: one gated FCS per sample, gates.json and gates.xml.
+ * `taken` are file names the gated files must not take (files still waiting beside them).
+ */
+export function buildExport(taken = []) {
+  if (!S.steps.length) throw new Error('There are no gates, so there is nothing to write.');
+  const last = S.steps.length - 1;
+  const files = [];
+  const gateNames = S.steps.map((t) => t.name).join(' / ');
+  const names = gatedNames(taken);
+  for (const [k, s] of S.samples.entries()) {
+    const idx = s.pops[last];
+    const name = names[k];
+    if (!idx.length) { files.push({ name, skipped: 'No events are inside the last gate, so no file was written.', sample: s.name }); continue; }
+    const bytes = writeFCS({
+      channels: s.parsed.channels, columns: s.parsed.columns, nEvents: s.N, indices: idx, keywords: s.parsed.keywords, spillover: null,
+      extra: { ...restoredKeywords(s.parsed), ...gateKeywords(s, gateNames) },
+    });
+    files.push({ name, body: bytes, sample: s.name, events: idx.length, of: s.N, check: checkWritten(bytes, s, idx) });
+  }
+
+  const round = (p) => p.map((v) => [v[0], v[1]]);
+  const json = {
+    what: 'MARMOT gate helper (beta). The cascade of gates as drawn, for every sample.',
+    written: new Date().toISOString(),
+    engine: `Kestrel (MIT), commit ${KESTREL_COMMIT}, used unchanged`,
+    how_membership_is_tested: 'Each gate is a polygon. Its corners are stored in data units. Corners and events are put on the scale given for each axis (Kestrel makeTransform), events beyond the end of an axis are moved onto its edge (scale value limited to 0..1), and the event is in if it lies inside the polygon with straight edges on that scale (Kestrel evaluateGate, even-odd rule). Each gate only sees the events its predecessor kept. No compensation is applied.',
+    samples: S.samples.map((s, k) => ({ file: s.name, events: s.N, gated_file: names[k], events_kept: s.pops[last].length })),
+    gates: S.steps.map((st, i) => ({
+      order: i + 1, name: st.name, parent: i ? S.steps[i - 1].name : 'All events',
+      x: st.x, y: st.y, x_marker: (chan(st.x) || {}).label || '', y_marker: (chan(st.y) || {}).label || '',
+      suggestion_method: { line: 'Kestrel autoPregate (singlets)', cells: 'Kestrel findCells', live: 'Kestrel findLiveThreshold', gap: 'marmot valley between two clouds (Kestrel smooth1d)', none: 'none, box round the middle of the cells' }[st.kind] || st.kind,
+      scale: { x: S.specs[st.x], y: S.specs[st.y] },
+      samples: Object.fromEntries(S.samples.map((s) => {
+        const parent = parentPop(s, i);
+        const tx = tf(st.x), ty = tf(st.y);
+        const rec = {
+          source: s.moved[st.id] ? 'moved' : 'suggested',
+          unsure: s.flag[st.id] && !s.moved[st.id] ? s.flag[st.id] : '',
+          vertices: round(s.gate[st.id]),
+          vertices_on_scale: polygonToScale(s.gate[st.id], tx, ty),
+          events_in: parent.length,
+          events_out: s.pops[i].length,
+          events_out_strict_gating_ml: insideGateStrict(s, st, s.gate[st.id], parent).length,
+          suggestion: s.cut[st.id] || null,
+        };
+        if (s.moved[st.id]) rec.suggested_vertices = round(s.sug[st.id]);
+        return [s.name, rec];
+      })),
+    })),
+  };
+  files.push({ name: 'gates.json', body: JSON.stringify(json, null, 2), text: true });
+
+  // Gating-ML 2.0 of the cascade as drawn on the first sample, written by Kestrel's exportGatingML.
+  const s0 = S.samples[0];
+  const xml = exportGatingML({
+    gates: S.steps.map((st, i) => ({ id: st.id, name: st.name, parent: i ? S.steps[i - 1].id : ROOT, type: 'polygon', x: st.x, y: st.y, color: '#2E241C', polygon: s0.gate[st.id] })),
+    transforms: S.specs, compensation: { mode: 'none' }, appName: `MARMOT gate helper (Kestrel ${KESTREL_COMMIT}), gates of ${s0.name}`,
+  });
+  files.push({ name: 'gates.xml', body: xml, text: true, about: s0.name });
+  return files;
+}

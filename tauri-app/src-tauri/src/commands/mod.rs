@@ -1,7 +1,9 @@
 pub mod excel;
 pub mod extension;
+pub mod fcs_data;
 pub mod filesystem;
 pub mod install;
+#[cfg(feature = "desktop")]
 pub mod pipeline;
 pub mod preflight;
 pub mod rscript;
