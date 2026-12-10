@@ -1,20 +1,11 @@
 use std::process::Stdio;
 use std::io::{BufRead, BufReader};
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "desktop")]
-use tauri::{AppHandle, Emitter};
 
 /// Where the pipeline's events go: the desktop window, or the web server's
 /// event stream. Event names and payloads are the same for both.
 pub trait EventSink: Clone + Send + 'static {
     fn send(&self, event: &str, payload: serde_json::Value);
-}
-
-#[cfg(feature = "desktop")]
-impl EventSink for AppHandle {
-    fn send(&self, event: &str, payload: serde_json::Value) {
-        let _ = self.emit(event, payload);
-    }
 }
 
 use super::new_command;
@@ -131,32 +122,6 @@ impl PipelineProcess {
 }
 
 pub type SharedProcess = Arc<Mutex<PipelineProcess>>;
-
-/// Tracks a single optional background process (PID only).
-/// Used for the Shiny app so we can kill it when the window closes
-/// or when a new instance is requested.
-pub type SharedShinyProcess = Arc<Mutex<Option<u32>>>;
-
-/// Kill the Shiny process (and its process group on Unix) if one is running.
-/// Clears the stored PID atomically so double-calls are safe.
-pub fn kill_shiny(process: &SharedShinyProcess) {
-    let pid = match process.lock() {
-        Ok(mut guard) => guard.take(),
-        Err(_) => return,
-    };
-    if let Some(pid) = pid {
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
-        }
-        #[cfg(windows)]
-        {
-            let _ = new_command("taskkill")
-                .args(["/T", "/F", "/PID", &pid.to_string()])
-                .output();
-        }
-    }
-}
 
 pub fn find_quarto() -> Option<String> {
     let candidates: Vec<String> = if cfg!(target_os = "macos") {
