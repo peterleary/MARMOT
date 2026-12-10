@@ -3,7 +3,7 @@
 import { get } from "svelte/store";
 import { invoke } from "../platform.js";
 import { metadata, fcsFolder, runName } from "../stores/metadata.js";
-import { rscriptPath, launchPipeline, pipelineOutputDir, pipelineHtmlPath } from "../stores/pipeline.js";
+import { rscriptPath, launchPipeline, pipelineOutputDir, pipelineHtmlPath, pipelineState } from "../stores/pipeline.js";
 
 /**
  * Why the pipeline can't use this run name, or "" if it can. The name becomes
@@ -20,6 +20,9 @@ export function runNameProblem(name) {
 }
 
 export async function startWebRun() {
+  // One run at a time. A second start would be refused by the server, and
+  // would leave the screen showing an error while the first run carried on.
+  if (get(pipelineState) === "running") throw new Error("A run is already going. Wait for it to finish, or stop it first.");
   const folder = get(fcsFolder);
   const name = (get(runName) || "MARMOT").trim() || "MARMOT";
   const problem = runNameProblem(name);

@@ -139,7 +139,7 @@
       {/if}
     </main>
     {#if step <= 4}
-      <div class="side"><ReadyPanel startRun={async () => { await startWebRun(); go(5); }} /></div>
+      <div class="side"><ReadyPanel startRun={async () => { await startWebRun(); go(5); }} seeRun={() => go(5)} /></div>
     {/if}
   </div>
   {/if}

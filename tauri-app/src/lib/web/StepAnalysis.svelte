@@ -1,6 +1,7 @@
 <script module>
   // What this screen shows, kept for the session: which preset card is picked,
-  // what Custom was filled in from, the open tab and how the map cells are set.
+  // what Custom was filled in from, the open tab and how the map cells are set
+  // (and which uploaded sheet the screen has already opened on, see below).
   // The settings themselves live in the sheet; without this, leaving the step
   // (say, to watch a run) and coming back showed "Custom, from Standard" again,
   // which looked as if the settings had been reset.
@@ -22,7 +23,8 @@
   import { invoke, isLocal } from "../platform.js";
   import { fileCells } from "./cellCounts.js";
   import { STUDY, studyList, studyRowsBy, setStudyColumns, besideConditions, writeConditionsOrder } from "./sheet.js";
-  import { STANDARD, PRESETS, isOn, kList, loadSaved, saveSaved, summarise } from "./settings.js";
+  import { get } from "svelte/store";
+  import { STANDARD, PRESETS, isOn, kList, loadSaved, saveSaved, summarise, sheetSettings } from "./settings.js";
 
   let { go } = $props();
 
@@ -30,18 +32,30 @@
   let current = $derived(Object.fromEntries(KEYS.map((k) => [k, getSettingValue($metadata.pipeline_settings, k) ?? ""])));
 
   let saved = $state(loadSaved());
+  // An uploaded metadata sheet is a card of its own, "Your sheet": its settings
+  // as they arrived. Unlike the presets it opens on every setting.
   let presets = $derived({
+    ...($sheetSettings ? { sheet: { name: "Your sheet", tag: "uploaded", time: $sheetSettings.name,
+      blurb: "The settings in the metadata sheet you uploaded, just as they arrived.", values: { ...STANDARD, ...$sheetSettings.values } } } : {}),
     ...PRESETS,
     ...Object.fromEntries(saved.map((s, i) => [`saved${i}`, { name: s.name, tag: "saved by you", time: "Remembered in this browser",
       blurb: "Your own settings, remembered from an earlier run.", values: { ...STANDARD, ...s.values } }])),
   });
 
-  // "custom" or a preset id, and what Custom was filled in from (kept for the session, see above)
+  // A sheet that has just arrived: open on it, once. A sheet that has gone
+  // (Start again): back to where the screen normally starts.
+  {
+    const sheet = get(sheetSettings);
+    if (sheet && ui.sheetStamp !== sheet.stamp) Object.assign(ui, { mode: "sheet", base: "sheet", sheetStamp: sheet.stamp });
+    if (!sheet && ui.mode === "sheet") ui.mode = "custom";
+    if (!sheet && ui.base === "sheet") ui.base = "standard";
+  }
+  // "custom", "sheet" or a preset id, and what the settings were filled in from (kept for the session, see above)
   let mode = $state(ui.mode);
   let base = $state(ui.base);
   function apply(values) { for (const k of KEYS) if ((current[k] ?? "") !== (values[k] ?? "")) updateSetting(k, values[k] ?? ""); }
   function pickPreset(id) { mode = id; if (id !== "custom") { base = id; apply(presets[id].values); } }
-  function fillFrom(id) { base = id; apply(presets[id].values); }
+  function fillFrom(id) { base = id; mode = id === "sheet" ? "sheet" : "custom"; apply(presets[id].values); }
   let baseValues = $derived(presets[base]?.values || STANDARD);
   let changed = $derived(KEYS.filter((k) => String(current[k] ?? "") !== String(baseValues[k] ?? "")));
 
@@ -92,7 +106,7 @@
   let tab = $state(ui.tab);
   $effect(() => {
     Object.assign(ui, { mode, base, tab, cellMode });
-    try { sessionStorage.setItem(UI_KEY, JSON.stringify({ mode, base, tab, cellMode })); } catch { /* fine */ }
+    try { sessionStorage.setItem(UI_KEY, JSON.stringify({ mode, base, tab, cellMode, sheetStamp: ui.sheetStamp })); } catch { /* fine */ }
   });
   const changedIn = (g) => g.rows.filter((r) => changed.includes(r.k)).length;
 
@@ -210,14 +224,14 @@
       <span class="ptop"><span class="pname">{p.name}</span>
         <span class="pill" style={p.tag === "proposed" ? "background: var(--amber-bg); color: var(--amber)" : p.tag === "saved by you" ? "background: var(--soft); color: var(--brown)" : "background: var(--teal-bg); color: var(--teal-dk)"}>{p.tag}</span></span>
       <span class="hint">{p.blurb}</span>
-      <span class="ptime">{p.time}</span>
+      <span class="ptime" title={id === "sheet" ? p.time : null}>{p.time}</span>
     </button>
   {/each}
 </div>
 
 <div class="cols">
   <section class="card settings">
-    {#if mode !== "custom"}
+    {#if mode !== "custom" && mode !== "sheet"}
       <h2 style="margin-top: 6px">What {presets[mode].name} sets</h2>
       {#each summarise(current) as [label, value]}
         <div class="sum"><span class="hint" style="font-size: 14px">{label}</span><span style="font-weight: 500; text-align: right">{value}</span></div>
@@ -418,7 +432,7 @@
   .ptop { display: flex; align-items: center; gap: 8px; width: 100%; }
   .pname { font-size: 16px; font-weight: 600; }
   .ptop .pill { margin-left: auto; font-size: 11px; padding: 2px 8px; }
-  .ptime { font-size: 12px; color: var(--brown); }
+  .ptime { font-size: 12px; color: var(--brown); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
   .cols { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
   .settings { flex: 999 1 460px; min-width: 0; padding: 6px 18px 16px; }
   .sum { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--soft); font-size: 14px; }

@@ -7,7 +7,7 @@ import { invoke, uploadFileWithProgress, isLocal } from "../platform.js";
 import { get } from "svelte/store";
 import { metadata, isDirty, fcsFolder } from "../stores/metadata.js";
 import { scanFcsFolder } from "./fcs-scan.js";
-import { withMissingSettings } from "../web/settings.js";
+import { withMissingSettings, keepSheetSettings } from "../web/settings.js";
 
 export const uploading = writable(false);
 // What the last upload did, for the screen to say: { kind, text } or null
@@ -80,8 +80,9 @@ async function afterUpload(folder, names) {
   {
     const sheet = names.find((n) => /\.xlsx$/i.test(n));
     if (sheet) {
-      const data = await invoke("read_excel", { path: folder + "/" + sheet });
-      metadata.set(withMissingSettings(data));
+      const data = withMissingSettings(await invoke("read_excel", { path: folder + "/" + sheet }));
+      metadata.set(data);
+      keepSheetSettings(sheet, data);
       isDirty.set(false);
       fcsFolder.set(folder);
       const { added, missing } = await reconcile(folder);
