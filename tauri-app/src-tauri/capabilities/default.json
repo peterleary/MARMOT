@@ -10,8 +10,6 @@
     "dialog:allow-save",
     "dialog:allow-ask",
     "dialog:allow-confirm",
-    "shell:default",
-    "shell:allow-open",
     "core:event:default",
     "core:event:allow-listen",
     "core:event:allow-emit"

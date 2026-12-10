@@ -1,7 +1,21 @@
 use std::process::Stdio;
 use std::io::{BufRead, BufReader};
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter};
+
+/// Where the pipeline's events go: the desktop window, or the web server's
+/// event stream. Event names and payloads are the same for both.
+pub trait EventSink: Clone + Send + 'static {
+    fn send(&self, event: &str, payload: serde_json::Value);
+}
+
+#[cfg(feature = "desktop")]
+impl EventSink for AppHandle {
+    fn send(&self, event: &str, payload: serde_json::Value) {
+        let _ = self.emit(event, payload);
+    }
+}
 
 use super::new_command;
 
@@ -362,26 +376,23 @@ pub fn save_cached_rscript(path: &str) {
     let _ = std::fs::write(rscript_cache_path(), path);
 }
 
-pub fn spawn_pipeline(
-    app: AppHandle,
+pub fn spawn_pipeline<S: EventSink>(
+    app: S,
     rscript_path: String,
     metadata_path: String,
     run_name: String,
     process: SharedProcess,
 ) {
     std::thread::spawn(move || {
-        let safe_metadata = metadata_path
-            .replace('\\', "/")
-            .replace('"', "\\\"");
-        let safe_name = run_name.replace('"', "\\\"");
-        let r_expr = format!(
-            "MARMOT::marmot(metadata=\"{}\", name=\"{}\", render=TRUE)",
-            safe_metadata,
-            safe_name
-        );
+        // The metadata path and the run name reach R as data (environment
+        // variables), never as part of the R code: a name with a quote or a
+        // backslash in it then cannot break the call, or be run as code.
+        let r_expr = "MARMOT::marmot(metadata=Sys.getenv('MARMOT_RUN_METADATA'), name=Sys.getenv('MARMOT_RUN_NAME'), render=TRUE)";
 
         let mut cmd = new_command(&rscript_path);
-        cmd.args(["-e", &r_expr])
+        cmd.args(["-e", r_expr])
+            .env("MARMOT_RUN_METADATA", metadata_path.replace('\\', "/"))
+            .env("MARMOT_RUN_NAME", &run_name)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -401,8 +412,8 @@ pub fn spawn_pipeline(
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let _ = app.emit("pipeline-log", format!("ERROR: Failed to start Rscript: {}", e));
-                let _ = app.emit("pipeline-done", serde_json::json!({"success": false, "error": e.to_string()}));
+                app.send("pipeline-log", serde_json::json!(format!("ERROR: Failed to start Rscript: {}", e)));
+                app.send("pipeline-done", serde_json::json!({"success": false, "error": e.to_string()}));
                 return;
             }
         };
@@ -413,7 +424,7 @@ pub fn spawn_pipeline(
             proc.running = true;
         }
 
-        let _ = app.emit("pipeline-log", format!("Started pipeline (PID: {})", pid));
+        app.send("pipeline-log", serde_json::json!(format!("Started pipeline (PID: {})", pid)));
 
         // Stream stdout — hold the JoinHandle so we can wait for it.
         // Also detect Quarto chunk-progress lines and emit a structured
@@ -426,13 +437,13 @@ pub fn spawn_pipeline(
                     if let Ok(line) = line {
                         let clean = strip_ansi(&line);
                         if let Some((done, total, chunk)) = parse_quarto_progress(&clean) {
-                            let _ = app_clone.emit("pipeline-progress", serde_json::json!({
+                            app_clone.send("pipeline-progress", serde_json::json!({
                                 "done": done,
                                 "total": total,
                                 "chunk": chunk,
                             }));
                         }
-                        let _ = app_clone.emit("pipeline-log", clean);
+                        app_clone.send("pipeline-log", serde_json::json!(clean));
                     }
                 }
             })
@@ -445,7 +456,7 @@ pub fn spawn_pipeline(
             std::thread::spawn(move || {
                 for line in reader.lines() {
                     if let Ok(line) = line {
-                        let _ = app_clone.emit("pipeline-log", strip_ansi(&line));
+                        app_clone.send("pipeline-log", serde_json::json!(strip_ansi(&line)));
                     }
                 }
             })
@@ -463,15 +474,15 @@ pub fn spawn_pipeline(
         match result {
             Ok(status) => {
                 let success = status.success();
-                let _ = app.emit("pipeline-log",
+                app.send("pipeline-log", serde_json::json!(
                     if success { "Pipeline completed successfully.".to_string() }
                     else { format!("Pipeline exited with code: {}", status.code().unwrap_or(-1)) }
-                );
-                let _ = app.emit("pipeline-done", serde_json::json!({"success": success}));
+                ));
+                app.send("pipeline-done", serde_json::json!({"success": success}));
             }
             Err(e) => {
-                let _ = app.emit("pipeline-log", format!("Pipeline error: {}", e));
-                let _ = app.emit("pipeline-done", serde_json::json!({"success": false, "error": e.to_string()}));
+                app.send("pipeline-log", serde_json::json!(format!("Pipeline error: {}", e)));
+                app.send("pipeline-done", serde_json::json!({"success": false, "error": e.to_string()}));
             }
         }
 
@@ -480,6 +491,26 @@ pub fn spawn_pipeline(
             proc.running = false;
         }
     });
+}
+
+/// Why the pipeline cannot use this run name, or None if it can. The name
+/// becomes part of the report's file name and its title, so it has to be a
+/// plain name. (The web screens check the same; see runNameProblem in run.js.)
+pub fn run_name_problem(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.contains(['/', '\\', '"']) {
+        return Some("The run name becomes a file name, so it can't have a slash, a backslash or a double quote in it.".into());
+    }
+    if name.chars().any(|c| c.is_control()) {
+        return Some("The run name has a character that can't be typed, such as a tab or a line break. Please retype it.".into());
+    }
+    if name.starts_with('.') {
+        return Some("The run name can't start with a full stop.".into());
+    }
+    if name.chars().count() > 80 {
+        return Some("The run name is too long. Please keep it to 80 characters.".into());
+    }
+    None
 }
 
 pub fn kill_pipeline(process: &SharedProcess) -> Result<(), String> {
@@ -555,6 +586,22 @@ mod tests {
         // e.g. file paths, timestamps
         assert_eq!(parse_quarto_progress("/usr/local/bin"), None);
         assert_eq!(parse_quarto_progress("ratio 1/2 of cells"), None);
+    }
+
+    #[test]
+    fn run_names_the_pipeline_can_use() {
+        for ok in ["My MARMOT Analysis", "Trial 2 (day 7), repeat", "Tregs: IL-2", "\u{3b1}\u{3b2} T cells", ""] {
+            assert_eq!(run_name_problem(ok), None, "{:?}", ok);
+        }
+        assert_eq!(run_name_problem(&"a".repeat(80)), None);
+    }
+
+    #[test]
+    fn run_names_the_pipeline_cannot_use() {
+        for bad in ["a/b", "a\\b", "say \"hi\"", "tab\there", "line\nbreak", ".hidden", "../up"] {
+            assert!(run_name_problem(bad).is_some(), "{:?}", bad);
+        }
+        assert!(run_name_problem(&"a".repeat(81)).is_some());
     }
 
     #[test]

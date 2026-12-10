@@ -1078,7 +1078,7 @@ fn is_reload_mode(metadata: &MetadataFile) -> bool {
     get_setting(metadata, "RDataFolder").is_some()
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn check_metadata(metadata: MetadataFile, fcs_folder: String) -> Result<PreflightReport, String> {
     let fcs_dir = Path::new(&fcs_folder);
     let mut checks = vec![];

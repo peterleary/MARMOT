@@ -1,6 +1,18 @@
 <script>
-  import { invoke } from "@tauri-apps/api/core";
-  import { save } from "@tauri-apps/plugin-dialog";
+  import { invoke, isWeb, pickFiles } from "../platform.js";
+  import { saveDialog as save } from "../platform.js";
+  import { webUpload, uploading } from "../utils/web-upload.js";
+
+  let { onActiveTab = () => {} } = $props();
+
+  // Web: choose files by clicking the box (dropping anywhere on the page is
+  // handled by the app itself, which also moves to Pipeline Setup)
+  async function chooseFiles() {
+    const files = await pickFiles({ accept: ".fcs,.FCS,.xlsx", multiple: true });
+    if (!files.length) return;
+    onActiveTab("setup");
+    await webUpload(files);
+  }
 
   let saving = $state(false);
   let saveMessage = $state("");
@@ -33,6 +45,64 @@
     <p class="subtitle">Spectral flow cytometry analysis pipeline</p>
   </div>
 
+  {#if isWeb}
+  <div class="steps">
+    <div class="step">
+      <span class="step-number">1</span>
+      <div class="step-body">
+        <strong>Bring your data</strong>
+        <button class="drop-box" onclick={chooseFiles} disabled={$uploading}>
+          {#if $uploading}
+            Uploading…
+          {:else}
+            <span class="drop-title">Drop your FCS files here</span>
+            <span class="drop-sub">and your <code>MARMOT_Metadata.xlsx</code>, if you have filled one in, or click to choose them</span>
+          {/if}
+        </button>
+        <span>
+          With a filled-in sheet, every setting comes with it. Without one, MARMOT lists your files, peeks at the
+          markers, and leaves the conditions for you to fill in on the next tab.
+          No sheet yet? <a href="MARMOT_Metadata.xlsx" download>Download the template</a>, fill it in, and drop it in with the files.
+        </span>
+      </div>
+    </div>
+
+    <div class="step">
+      <span class="step-number">2</span>
+      <div class="step-body">
+        <strong>Check the settings</strong>
+        <span>
+          <b>Pipeline Setup</b> shows everything from your sheet: <b>Settings</b> (clustering, maps, QC),
+          <b>Study Design</b> (markers, conditions, contrasts) and <b>Files</b> (one row per FCS file).
+          <b>Pre-flight check</b> spots problems before anything runs.
+        </span>
+      </div>
+    </div>
+
+    <div class="step">
+      <span class="step-number">3</span>
+      <div class="step-body">
+        <strong>Run</strong>
+        <span>
+          Name the run and click <b>Run Pipeline</b>. <b>Run/log</b> shows the progress; a typical run takes
+          5-30 minutes. Then <b>View Report</b> opens it, and <b>Download results</b> gives you every file as one zip.
+        </span>
+      </div>
+    </div>
+
+    <div class="step">
+      <span class="step-number">4</span>
+      <div class="step-body">
+        <strong>Explore, name, extend</strong>
+        <span>
+          <b>Open Shiny App</b> opens the Explorer on your results. Name your clusters there (Relabel Clusters, then
+          "Save for the MARMOT extension"), and <b>Annotate &amp; extend</b> redraws the report with figures and DA/DS
+          for your named populations, without clustering again.
+        </span>
+      </div>
+    </div>
+  </div>
+  {:else}
   <div class="steps">
     <div class="step">
       <span class="step-number">1</span>
@@ -129,6 +199,7 @@
       </div>
     </div>
   </div>
+  {/if}
 
   <div class="tip-box">
     <strong>Tip:</strong> Marker classes matter. Every marker should be either <b>type</b> or <b>state</b>.
@@ -144,6 +215,16 @@
 </div>
 
 <style>
+  .drop-box {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.35rem;
+    width: 100%; min-height: 9rem; margin: 0.6rem 0; padding: 1.25rem;
+    border: 2px dashed #93c5fd; border-radius: 10px; background: #eff6ff; color: #1e3a8a;
+    cursor: pointer; font: inherit; text-align: center;
+  }
+  .drop-box:hover { background: #dbeafe; border-color: #3b82f6; }
+  .drop-box:disabled { cursor: wait; opacity: 0.8; }
+  .drop-title { font-size: 1.15rem; font-weight: 600; }
+  .drop-sub { font-size: 0.85rem; color: #334155; }
   .welcome-panel {
     display: flex;
     flex-direction: column;

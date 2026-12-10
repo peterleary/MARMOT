@@ -4,7 +4,7 @@ use std::io::{Read, Seek, SeekFrom};
 
 use crate::process::new_command;
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn read_reload_settings(path: String) -> Result<HashMap<String, String>, String> {
     let json_path = std::path::Path::new(&path).join("pipeline_settings.json");
     if !json_path.exists() {
@@ -14,7 +14,7 @@ pub fn read_reload_settings(path: String) -> Result<HashMap<String, String>, Str
     serde_json::from_str(&content).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn find_latest_results_dir(fcs_folder: String) -> Result<String, String> {
     let entries = std::fs::read_dir(&fcs_folder)
         .map_err(|e| format!("Cannot read folder: {}", e))?;
@@ -40,7 +40,7 @@ pub fn find_latest_results_dir(fcs_folder: String) -> Result<String, String> {
         .ok_or_else(|| "No Results_Files_* directory found in the FCS folder".to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn open_path(path: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -111,7 +111,7 @@ pub fn read_fcs_summary(path: &str) -> Result<FcsSummary, String> {
 /// Parse the TEXT segment of an FCS 2.0/3.0/3.1 file and return one entry
 /// per parameter ($P1..$PnN/$PnS). Reads only the header + TEXT segment,
 /// never loads the DATA segment — cheap even on multi-GB FCS files.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn peek_fcs_markers(path: String) -> Result<Vec<FcsMarker>, String> {
     let (kv, par) = read_fcs_text_segment(&path)?;
     Ok(markers_from_kv(&kv, par))
@@ -351,7 +351,7 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn scan_fcs_folder(path: String) -> Result<Vec<String>, String> {
     let entries = fs::read_dir(&path)
         .map_err(|e| format!("Failed to read directory '{}': {}", path, e))?;

@@ -1,0 +1,393 @@
+// The screen: buttons, tables, the plots and the mouse. What is in or out of a gate is decided in
+// cyto.js by Kestrel; this file only asks and shows.
+
+import { polygonToScale } from './vendor/kestrel/src/core/gates.js';
+import { vertexFromScale, translateGeometry, pointInPolygon, distToSegment } from './vendor/kestrel/src/core/gate-geometry.js';
+import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport } from './cyto.js';
+import { draw, frame, mapper, clearPlotCache } from './plot.js';
+
+const LIVE_COUNT_MAX = 200000;   // above this many cells the percentage waits for you to let go of the mouse
+
+let curStep = 0, cur = 0, view = 'gate';
+let drag = null, drawing = null;   // drawing: the corners clicked so far for a gate drawn from scratch
+let exported = null;
+const unread = new Set();   // names of files that could not be read, or cannot be gated here
+const turnedAway = new Map();   // file name -> why it cannot be gated here, shown with the other notes about the files
+
+const $ = (id) => document.getElementById(id);
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const num = (n) => n.toLocaleString('en-GB');
+const pct = (a, b) => (b ? (100 * a / b).toFixed(1) + '%' : '–');
+const c01 = (v) => (v > 0 ? (v < 1 ? v : 1) : 0);
+const safe = (fn, where) => (...args) => {
+  try {
+    const r = fn(...args);
+    if (r && typeof r.catch === 'function') r.catch((e) => window.showError(e, where));
+    return r;
+  } catch (e) { window.showError(e, where); }
+};
+const big = $('big');
+
+// ---------------------------------------------------------------- drawing a plot
+
+function plotData(si, big_) {
+  const s = S.samples[si], st = S.steps[curStep];
+  const tx = tf(st.x), ty = tf(st.y);
+  return {
+    big: big_, key: `${si}|${st.id}|${st.x}|${st.y}|${tx.key}|${ty.key}|${parentVer(s, curStep)}`,
+    sx: scaled(s, st.x), sy: scaled(s, st.y), idx: parentPop(s, curStep), tx, ty,
+    xTitle: chanLabel(st.x), yTitle: chanLabel(st.y),
+  };
+}
+
+function drawBig(livePct) {
+  const s = S.samples[cur], st = S.steps[curStep], d = plotData(cur, true);
+  if (drawing) { d.sketch = drawing; return draw(big, d); }
+  d.poly = polygonToScale(s.gate[st.id], d.tx, d.ty);
+  if (s.moved[st.id] || drag) d.sug = polygonToScale(s.sug[st.id], d.tx, d.ty);
+  const k = kept(s, curStep);
+  d.label = `${st.name}  ${livePct === undefined ? pct(k.after, k.before) : livePct}`;
+  draw(big, d);
+}
+
+// ---------------------------------------------------------------- the page
+
+function stopDrawing() {
+  drawing = null;
+  $('drawNew').textContent = 'Draw my own gate';
+  big.style.cursor = 'default';
+}
+
+function render() {
+  if (drawing) stopDrawing();
+  drag = null;
+  const n = S.samples.length;
+  $('status').textContent = n ? `${num(n)} ${n === 1 ? 'file' : 'files'}, ${num(S.samples.reduce((t, s) => t + s.N, 0))} events. Drop more FCS files anywhere on the page to add them.` : 'No FCS files yet. Drop some anywhere on the page.';
+  const notes = Array.from(turnedAway.values()).concat(S.setupNotes, S.notes);
+  $('loadNotes').hidden = !notes.length;
+  $('loadNotes').innerHTML = notes.length ? `<ul>${notes.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '';
+  if (curStep >= S.steps.length) curStep = Math.max(0, S.steps.length - 1);
+  if (cur >= n) cur = Math.max(0, n - 1);
+  const none = !n || !S.steps.length;
+  if (none && view === 'summary') view = 'gate';
+  $('steps').innerHTML = !n ? '' : S.steps.map((st, i) => `<button data-i="${i}" aria-pressed="${view === 'gate' && i === curStep}">${i + 1}. ${esc(st.name)}</button>`).join('')
+    + '<button data-add="1" title="Add another gate after the last one">+ Add a gate</button>'
+    + (S.steps.length ? `<button data-sum="1" aria-pressed="${view === 'summary'}">Summary</button>` : '');
+  $('empty').hidden = !none;
+  $('emptyTxt').textContent = !n ? 'Nothing to gate yet.' : 'No gates yet. Press "+ Add a gate" to start your cascade.';
+  $('work').hidden = none || view !== 'gate';
+  $('summary').hidden = none || view !== 'summary';
+  if (none) return;
+  if (view === 'summary') return renderSummary();
+
+  const st = S.steps[curStep], s = S.samples[cur], k = kept(s, curStep), parent = curStep ? S.steps[curStep - 1].name : 'All events';
+  const opts = (sel) => S.channels.map((c) => `<option value="${esc(c.name)}"${c.name === sel ? ' selected' : ''}>${esc(chanLabel(c.name))}</option>`).join('');
+  $('gname').value = st.name;
+  $('gx').innerHTML = opts(st.x);
+  $('gy').innerHTML = opts(st.y);
+  $('flip').hidden = st.kind !== 'gap' && st.kind !== 'live';
+  $('samples').innerHTML = S.samples.map((t, i) => {
+    const q = kept(t, curStep);
+    return `<tr class="s${i === cur ? ' sel' : ''}" data-i="${i}"><td>${esc(t.stem)}${t.flag[st.id] && !t.moved[st.id] ? '<span class="dot" title="Please look"></span>' : ''}${t.moved[st.id] ? '<span class="moved">moved</span>' : ''}</td><td class="r">${pct(q.after, q.before)}</td></tr>`;
+  }).join('');
+  $('title').textContent = `${st.name}, ${s.stem}`;
+  $('crumbs').innerHTML = ['All events'].concat(S.steps.slice(0, curStep + 1).map((t) => esc(t.name))).map((t, i, a) => (i === a.length - 1 ? `<b>${t}</b>` : t)).join(' &rsaquo; ');
+  $('keptPct').textContent = pct(k.after, k.before);
+  $('keptTxt').textContent = `of ${parent}, ${num(k.after)} of ${num(k.before)}`;
+  const note = $('note'), msg = s.flag[st.id];
+  if (msg && !s.moved[st.id]) { note.className = 'note warn'; note.textContent = msg; } else {
+    note.className = 'note ok';
+    note.textContent = s.moved[st.id] ? "You drew this gate yourself. The marmots' suggestion is the dotted outline."
+      : st.kind === 'line' ? 'Single cells lie along a line. Twice the area, twice the height. Doublets fall below it. The marmots drew the gate along that line.'
+      : st.kind === 'cells' ? 'The marmots drew round the main cloud of cells and left the debris in the corner out.'
+      : st.kind === 'live' && (st.side === 'auto' || st.side === 'dim') ? "The marmots put the gate's edge where the dim, living cells run out, before the bright dead ones begin."
+      : st.kind === 'live' ? "The marmots put the gate's edge where the dim, living cells run out. This gate keeps the bright side."
+      : "The marmots put the gate's edge in the gap between the two clouds of this sample.";
+  }
+  drawBig();
+  $('minis').innerHTML = S.samples.map((t, i) => {
+    const q = kept(t, curStep);
+    return `<button class="mini${i === cur ? ' sel' : ''}" data-i="${i}"><span class="mh"><b>${esc(t.stem)}</b><span>${pct(q.after, q.before)}</span></span><canvas></canvas></button>`;
+  }).join('');
+  document.querySelectorAll('#minis canvas').forEach((cv, i) => {
+    const d = plotData(i, false), t = S.samples[i];
+    d.poly = polygonToScale(t.gate[st.id], d.tx, d.ty);
+    draw(cv, d);
+  });
+}
+
+function renderSummary() {
+  const steps = S.steps, T = new Array(steps.length + 1).fill(0), warn = [], last = steps[steps.length - 1];
+  $('sumHeadRow').innerHTML = '<th>Sample</th><th class="r">Events</th>' + steps.map((st) => `<th class="r">${esc(st.name)}</th>`).join('') + '<th class="r">Kept</th><th></th>';
+  $('sumBody').innerHTML = S.samples.map((s) => {
+    const q = steps.map((st, i) => kept(s, i)), fin = q[q.length - 1].after, share = s.N ? fin / s.N : 0;
+    T[0] += s.N;
+    q.forEach((v, i) => { T[i + 1] += v.after; });
+    if (share < 0.4) warn.push(`${s.stem} keeps only ${pct(fin, s.N)} of its events`);
+    const fl = steps.filter((st) => s.flag[st.id] && !s.moved[st.id]).length;
+    return `<tr><td>${esc(s.stem)}${fl ? '<span class="dot" title="A gate the marmots were unsure of"></span>' : ''}</td><td class="r">${num(s.N)}</td>`
+      + q.map((v) => `<td class="r">${pct(v.after, v.before)}</td>`).join('')
+      + `<td class="r"><b>${num(fin)}</b> (${pct(fin, s.N)})</td><td><div class="bar"><i style="width:${100 * share}%"></i></div></td></tr>`;
+  }).join('');
+  const F = T[T.length - 1];
+  $('sumFoot').innerHTML = `<td>All samples</td><td class="r">${num(T[0])}</td>` + steps.map((st, i) => `<td class="r">${pct(T[i + 1], T[i])}</td>`).join('') + `<td class="r">${num(F)} (${pct(F, T[0])})</td><td></td>`;
+  $('sumHead').innerHTML = `<b>${num(F)}</b> cells (${esc(last.name)}) go on to MARMOT`;
+  const open = S.samples.flatMap((s) => steps.filter((st) => s.flag[st.id] && !s.moved[st.id]).map((st) => `${s.stem} (${st.name})`));
+  const lines = [];
+  if (open.length) lines.push(`Gates the marmots were unsure of are ${open.join(', ')}. Looking at them is enough. You don't have to move them.`);
+  if (warn.length) lines.push(`${warn.join('; ')}. Worth knowing before comparing conditions.`);
+  $('sumWarn').hidden = !lines.length;
+  $('sumWarn').textContent = lines.join(' ');
+  const r = $('result');
+  r.hidden = !exported;
+  if (exported) r.innerHTML = exported;
+}
+
+function changed(list) { exported = null; commitGate(curStep, list); render(); }
+
+// ---------------------------------------------------------------- buttons and pickers
+
+$('steps').addEventListener('click', safe((e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.add) { exported = null; addGate(); curStep = S.steps.length - 1; view = 'gate'; }
+  else if (b.dataset.sum) view = 'summary';
+  else { view = 'gate'; curStep = +b.dataset.i; }
+  render();
+}, 'changing gate'));
+$('gname').addEventListener('change', safe((e) => { exported = null; S.steps[curStep].name = e.target.value.trim() || 'Gate'; render(); }, 'renaming the gate'));
+function repoint(axis, value) {
+  const st = S.steps[curStep], other = axis === 'x' ? 'y' : 'x';
+  exported = null;
+  if (st[other] === value) st[other] = st[axis];   // the same channel twice makes no plot, so they swap
+  st[axis] = value;
+  st.side = 'auto';
+  redoGate(curStep);
+  render();
+}
+$('gx').addEventListener('change', safe((e) => repoint('x', e.target.value), 'changing the x channel'));
+$('gy').addEventListener('change', safe((e) => repoint('y', e.target.value), 'changing the y channel'));
+$('flip').addEventListener('click', safe(() => {
+  const st = S.steps[curStep], dim = st.side === 'auto' ? st.kind === 'live' : st.side === 'dim';
+  exported = null;
+  st.side = dim ? 'bright' : 'dim';
+  redoGate(curStep);
+  render();
+}, 'flipping the gate'));
+$('remove').addEventListener('click', safe(() => { exported = null; removeGate(curStep); curStep = Math.min(curStep, Math.max(0, S.steps.length - 1)); render(); }, 'removing the gate'));
+$('samples').addEventListener('click', safe((e) => { const r = e.target.closest('tr.s'); if (r) { cur = +r.dataset.i; render(); } }, 'choosing a sample'));
+$('minis').addEventListener('click', safe((e) => { const b = e.target.closest('.mini'); if (b) { cur = +b.dataset.i; render(); } }, 'choosing a sample'));
+$('reset').addEventListener('click', safe(() => { const s = S.samples[cur], id = S.steps[curStep].id; s.gate[id] = copyPoly(s.sug[id]); changed([s]); }, "going back to the marmots' gate"));
+$('toAll').addEventListener('click', safe(() => { const id = S.steps[curStep].id, p = S.samples[cur].gate[id]; S.samples.forEach((s) => { s.gate[id] = copyPoly(p); }); changed(S.samples); }, 'copying the gate'));
+
+// ---------------------------------------------------------------- the mouse on the big plot
+// Drag a corner, or drag inside the gate to move all of it; double-click an edge to add a corner, a corner
+// to remove it. All of it happens on the display scale and goes back to data units through Kestrel
+// (vertexFromScale, translateGeometry), so a corner pushed to the edge of the plot lands just beyond the axis.
+
+function geom() {
+  const st = S.steps[curStep], s = S.samples[cur], f = frame(big, true), tx = tf(st.x), ty = tf(st.y);
+  return { st, s, f, m: mapper(f), tx, ty, poly: s.gate[st.id] };
+}
+function at(e, g) {
+  const r = big.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+  return { px, py, sx: g.m.sX(px), sy: g.m.sY(py) };
+}
+function nearCorner(ps, m, px, py, reach = 14) {
+  let best = -1, bd = reach;
+  ps.forEach((p, i) => { const dd = Math.hypot(m.X(c01(p[0])) - px, m.Y(c01(p[1])) - py); if (dd < bd) { bd = dd; best = i; } });
+  return best;
+}
+function sketch(mouse) { drawing.mouse = mouse || null; drawBig(); }
+function finish() {
+  const g = geom(), pts = drawing.pts.filter((p, i, a) => !i || Math.abs(p[0] - a[i - 1][0]) + Math.abs(p[1] - a[i - 1][1]) > 1e-9);
+  stopDrawing();
+  if (pts.length >= 3) { g.s.gate[g.st.id] = pts.map((p) => vertexFromScale(p, g.tx, g.ty)); changed([g.s]); } else render();
+}
+
+$('drawNew').addEventListener('click', safe(() => {
+  if (drawing) { stopDrawing(); render(); return; }
+  drawing = { pts: [], mouse: null };
+  $('drawNew').textContent = 'Cancel drawing';
+  big.style.cursor = 'crosshair';
+  const n = $('note');
+  n.className = 'note ok';
+  n.textContent = 'Click on the plot to place each corner of your gate. Click the first corner again, or double-click, to close it. Escape cancels.';
+  $('keptPct').textContent = '–';
+  $('keptTxt').textContent = 'drawing a new gate';
+  sketch();
+}, 'starting to draw'));
+window.addEventListener('keydown', safe((e) => { if (e.key === 'Escape' && drawing) { stopDrawing(); render(); } }, 'cancelling the drawing'));
+
+big.addEventListener('pointerdown', safe((e) => {
+  if (!S.samples.length || !S.steps.length || view !== 'gate') return;
+  const g = geom(), p = at(e, g);
+  if (drawing) {
+    const f0 = drawing.pts[0];
+    if (drawing.pts.length >= 3 && Math.hypot(g.m.X(f0[0]) - p.px, g.m.Y(f0[1]) - p.py) < 12) return finish();
+    drawing.pts.push([c01(p.sx), c01(p.sy)]);
+    return sketch([p.px, p.py]);
+  }
+  const ps = polygonToScale(g.poly, g.tx, g.ty), c = nearCorner(ps, g.m, p.px, p.py);
+  if (c >= 0) drag = { corner: c, moved: false };
+  else if (pointInPolygon([p.sx, p.sy], ps)) {
+    const xs = ps.map((q) => q[0]), ys = ps.map((q) => q[1]);
+    drag = { from: [p.sx, p.sy], start: copyPoly(g.poly), box: [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], moved: false };
+  } else return;
+  big.setPointerCapture(e.pointerId);
+}, 'picking up the gate'));
+
+big.addEventListener('pointermove', safe((e) => {
+  if (!S.samples.length || !S.steps.length || view !== 'gate') return;
+  const g = geom(), p = at(e, g);
+  if (drawing) return sketch([p.px, p.py]);
+  if (!drag) {
+    const ps = polygonToScale(g.poly, g.tx, g.ty);
+    big.style.cursor = nearCorner(ps, g.m, p.px, p.py) >= 0 ? 'grab' : pointInPolygon([p.sx, p.sy], ps) ? 'move' : 'default';
+    return;
+  }
+  if (drag.corner !== undefined) g.poly[drag.corner] = vertexFromScale([c01(p.sx), c01(p.sy)], g.tx, g.ty);
+  else {
+    // the gate may leave the plot, but never entirely
+    const lim = (d, lo, hi) => Math.min(0.95 - lo, Math.max(0.05 - hi, d));
+    const dx = lim(p.sx - drag.from[0], drag.box[0], drag.box[1]), dy = lim(p.sy - drag.from[1], drag.box[2], drag.box[3]);
+    const moved = translateGeometry({ type: 'polygon', polygon: drag.start }, dx, dy, g.tx, g.ty).polygon;
+    moved.forEach((v, i) => { g.poly[i] = v; });
+  }
+  drag.moved = true;
+  const parent = parentPop(g.s, curStep);
+  if (parent.length <= LIVE_COUNT_MAX) {   // the count itself is Kestrel's, on every parent event
+    const live = pct(insideGate(g.s, g.st, g.poly, parent).length, parent.length);
+    $('keptPct').textContent = live;
+    drawBig(live);
+  } else drawBig('…');
+}, 'moving the gate'));
+
+const drop = safe(() => { if (!drag) return; const was = drag; drag = null; if (was.moved) changed([S.samples[cur]]); }, 'letting go of the gate');
+big.addEventListener('pointerup', drop);
+big.addEventListener('pointercancel', drop);
+
+big.addEventListener('dblclick', safe((e) => {
+  if (!S.samples.length || !S.steps.length || view !== 'gate') return;
+  if (drawing) return finish();
+  const g = geom(), p = at(e, g), ps = polygonToScale(g.poly, g.tx, g.ty), c = nearCorner(ps, g.m, p.px, p.py);
+  if (c >= 0) { if (g.poly.length <= 3) return; g.poly.splice(c, 1); }
+  else {
+    let best = -1, bd = 12;
+    ps.forEach((a, i) => {
+      const b = ps[(i + 1) % ps.length];
+      const dd = distToSegment([p.px, p.py], [g.m.X(a[0]), g.m.Y(a[1])], [g.m.X(b[0]), g.m.Y(b[1])]);
+      if (dd < bd) { bd = dd; best = i; }
+    });
+    if (best < 0) return;
+    g.poly.splice(best + 1, 0, [g.tx.inverse(c01(p.sx)), g.ty.inverse(c01(p.sy))]);
+  }
+  changed([g.s]);
+}, 'adding or removing a corner'));
+
+let resizeTimer = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(safe(() => {
+    clearPlotCache();
+    // A gate being dragged has already moved. Redrawing would drop the drag without recounting,
+    // leaving the counts on the old gate, so the move is taken as finished here.
+    const was = drag;
+    drag = null;
+    if (was && was.moved) changed([S.samples[cur]]); else render();
+  }, 'redrawing'), 120);
+});
+
+// ---------------------------------------------------------------- gate and carry on
+
+// MARMOT's page (the one this sits inside) leaves its hand-over here: the files to gate, and where to
+// send the gated ones. Opened on its own, the page takes dropped files and offers downloads instead.
+const bridge = (() => { try { return window.parent !== window && window.parent.marmotGate ? window.parent.marmotGate : null; } catch (e) { return null; } })();
+
+function download(name, body) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([body]));
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+$('export').addEventListener('click', safe(async () => {
+  const btn = $('export');
+  btn.disabled = true;
+  btn.textContent = 'The marmots are writing…';
+  try {
+    await new Promise((r) => setTimeout(r, 30));   // let the button repaint first
+    const files = buildExport(Array.from(unread));
+    // Every file is read back and compared with the original before it goes anywhere
+    const bad = files.filter((f) => f.check);
+    if (bad.length) throw new Error(`The gated file for ${bad.map((f) => f.sample).join(', ')} did not match its original when read back (${bad[0].check}). Nothing was handed on.`);
+    const gated = files.filter((f) => f.body && !f.text);
+    const skipped = files.filter((f) => f.skipped).map((f) => f.sample);
+    const text = (n) => (files.find((f) => f.name === n) || {}).body || '';
+    const result = {
+      files: gated.map((f) => ({ name: f.name, from: f.sample, bytes: f.body, events: f.events, of: f.of })),
+      skipped, gates: S.steps.map((st) => st.name), gatesJson: text('gates.json'), gatesXml: text('gates.xml'),
+      failed: Array.from(unread),   // not gated: MARMOT's page names them, as they are still in its list
+    };
+    if (bridge) return bridge.done(result);
+    for (const f of gated) download(f.name, f.body);
+    download('gates.json', result.gatesJson);
+    download('gates.xml', result.gatesXml);
+    exported = `<b>Downloaded.</b> ${num(gated.length)} gated ${gated.length === 1 ? 'file' : 'files'}, gates.json and gates.xml.${skipped.length ? ` No file for ${esc(skipped.join(', '))}, because no events are inside the last gate.` : ''}`;
+    render();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Gate and carry on to MARMOT';
+  }
+}, 'writing the gated files'));
+
+if (bridge) {
+  $('cancel').hidden = false;
+  $('cancel').addEventListener('click', safe(() => bridge.cancel(), 'going back'));
+}
+
+// ---------------------------------------------------------------- loading
+
+async function loadFiles(files) {   // File objects, read one at a time so only one is held as raw bytes
+  const failed = [];
+  for (const f of files) {
+    $('status').textContent = `Reading ${f.name}…`;
+    await new Promise((r) => setTimeout(r, 0));   // let the line above show
+    try { addSample(f.name, await f.arrayBuffer()); unread.delete(f.name); turnedAway.delete(f.name); } catch (e) {
+      unread.add(f.name);
+      // A file Kestrel cannot keep exactly is turned away with a plain note; anything else is an error
+      if (e.rejected) { turnedAway.set(f.name, e.message); continue; }
+      e.message = `${f.name} could not be read. ${e.message}`;
+      failed.push(e);
+    }
+  }
+  exported = null;
+  clearPlotCache();
+  startOrRefresh();
+  render();
+  for (const e of failed) window.showError(e, 'reading a file');
+}
+
+async function start() {
+  if (bridge && bridge.files && bridge.files.length) return loadFiles(bridge.files);
+  render();
+}
+
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; document.body.classList.add('dropping'); });
+window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) document.body.classList.remove('dropping'); });
+window.addEventListener('dragover', (e) => { e.preventDefault(); });
+window.addEventListener('drop', safe(async (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove('dropping');
+  const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  const fcs = files.filter((f) => /\.fcs$/i.test(f.name));
+  if (!fcs.length) { if (files.length) throw new Error('None of the dropped files is an FCS file (the name has to end in .fcs).'); return; }
+  await loadFiles(fcs);
+}, 'reading the dropped files'));
+
+safe(start, 'loading the files')();

@@ -46,6 +46,11 @@ export function updateSetting(variable, value) {
     const idx = m.pipeline_settings.findIndex((s) => s.variable === variable);
     if (idx >= 0) {
       m.pipeline_settings[idx] = { ...m.pipeline_settings[idx], setting: String(value) };
+    } else {
+      // A sheet from an older version may lack this setting's row. Add it (as
+      // a row of the Pipeline Settings sheet: variable, setting, info), or
+      // the screen would show a choice the sheet never gets.
+      m.pipeline_settings.push({ variable, setting: String(value), info: "" });
     }
     return { ...m, pipeline_settings: [...m.pipeline_settings] };
   });

@@ -1,0 +1,237 @@
+// Web app: files arrive by upload (button or drag and drop anywhere on the
+// page) instead of a folder path. FCS files, and optionally the metadata
+// sheet, go into one work folder on the server; then the sheet is opened, or
+// the folder scanned exactly as "Open FCS Folder" does on the desktop.
+import { writable } from "svelte/store";
+import { invoke, uploadFiles, uploadFileWithProgress, isLocal } from "../platform.js";
+import { tell } from "../web/dialogs.js";
+import { get } from "svelte/store";
+import { metadata, isDirty, fcsFolder } from "../stores/metadata.js";
+import { scanFcsFolder } from "./fcs-scan.js";
+import { withMissingSettings } from "../web/settings.js";
+
+export const uploading = writable(false);
+// What the last upload did, for the screen to say: { kind, text } or null
+export const uploadNote = writable(null);
+// The FCS files actually in the upload folder (to mark sheet rows without one)
+export const uploadedFcs = writable([]);
+// True once the nightly clear-out is found to have taken the upload folder,
+// until files are uploaded again (the rows then show as not uploaded)
+export const clearedOut = writable(false);
+
+/**
+ * Is the upload folder still on the server? The nightly clear-out deletes it
+ * while the page stays open. If the server says it is gone, say so plainly and
+ * forget the folder, so the next upload makes a fresh one. Returns false if
+ * the folder was gone.
+ */
+export async function checkUploadFolder() {
+  const folder = get(fcsFolder);
+  if (!folder) return true;
+  let gone = false;
+  try {
+    const files = await invoke("scan_fcs_folder", { path: folder });
+    // a folder that had files and now has none was emptied
+    gone = files.length === 0 && get(uploadedFcs).length > 0;
+    if (!gone) uploadedFcs.set(files);
+  } catch (e) {
+    // the server's own answer (a string) means the folder is not there; a
+    // broken connection (anything else) proves nothing
+    gone = typeof e === "string";
+  }
+  if (!gone) return true;
+  fcsFolder.set("");
+  uploadedFcs.set([]);
+  clearedOut.set(true);
+  uploadNote.set({ kind: "warn", text: CLEARED });
+  return false;
+}
+// (local: nothing is cleared by the app, so the user moved or deleted the folder)
+const CLEARED = isLocal
+  ? "The folder with your uploaded files is no longer in your MARMOT folder. What you filled in is still here. Upload the files again to carry on."
+  : "The nightly clear-out removed your uploaded files from the server. What you filled in is still here. Upload the files again to carry on.";
+
+// After a sheet arrives: keep its rows for files that are here, add rows for
+// uploaded files it doesn't list, and say what didn't line up. Rows for files
+// not here are kept (they may be uploaded next) and marked on screen.
+async function reconcile(folder) {
+  const files = await invoke("scan_fcs_folder", { path: folder }).catch(() => []);
+  uploadedFcs.set(files);
+  let added = 0, missing = 0;
+  metadata.update((m) => {
+    const fd = { headers: [...m.file_data.headers], rows: m.file_data.rows.map((r) => [...r]) };
+    for (const h of ["file_name", "sample_id", "condition"]) if (!fd.headers.includes(h)) { fd.headers.push(h); fd.rows.forEach((r) => r.push("")); }
+    const fi = fd.headers.indexOf("file_name"), si = fd.headers.indexOf("sample_id");
+    const listed = new Set(fd.rows.map((r) => (r[fi] || "").trim()));
+    missing = [...listed].filter((f) => f && !files.includes(f)).length;
+    for (const f of files) {
+      if (listed.has(f)) continue;
+      const row = fd.headers.map(() => "");
+      row[fi] = f; row[si] = f.replace(/\.fcs$/i, "");
+      fd.rows.push(row); added++;
+    }
+    return { ...m, file_data: fd };
+  });
+  return { added, missing, here: files.length };
+}
+
+export async function webUpload(files) {
+  files = Array.from(files).filter((f) => /\.(fcs|xlsx)$/i.test(f.name));
+  if (!files.length) {
+    tell("Drop .fcs files, and your MARMOT metadata sheet (.xlsx) if you have one.");
+    return;
+  }
+  uploading.set(true);
+  uploadNote.set(null);
+  try {
+    // A second drop adds to the files already here, rather than starting over
+    await checkUploadFolder();
+    const current = get(fcsFolder);
+    const { folder, files: names } = await uploadFiles(files, current || null);
+    await afterUpload(folder, names);
+  } catch (e) {
+    uploadNote.set({ kind: "warn", text: "The upload failed. " + (e.message || e) });
+  } finally {
+    uploading.set(false);
+  }
+}
+
+/** Once files are on the server: read the sheet, or scan the FCS files. */
+async function afterUpload(folder, names) {
+  clearedOut.set(false);
+  {
+    const sheet = names.find((n) => /\.xlsx$/i.test(n));
+    if (sheet) {
+      const data = await invoke("read_excel", { path: folder + "/" + sheet });
+      metadata.set(withMissingSettings(data));
+      isDirty.set(false);
+      fcsFolder.set(folder);
+      const { added, missing } = await reconcile(folder);
+      const bits = [];
+      if (added) bits.push(`${added} uploaded ${added === 1 ? "file wasn't" : "files weren't"} in it, so the marmots added ${added === 1 ? "a row" : "rows"}`);
+      if (missing) bits.push(`${missing} of its files ${missing === 1 ? "isn't" : "aren't"} uploaded (marked below)`);
+      uploadNote.set({ kind: missing ? "warn" : "info", text: `Read your metadata sheet, ${sheet}.` + (bits.length ? " " + bits.join("; ") + "." : "") });
+    } else {
+      // Keep what was already typed in for files we knew about
+      const before = get(metadata).file_data;
+      const fn = before.headers.indexOf("file_name");
+      const kept = new Map(fn < 0 ? [] : before.rows.map((r) => [r[fn], r]));
+      const result = await scanFcsFolder(folder);
+      uploadedFcs.set(await invoke("scan_fcs_folder", { path: folder }).catch(() => []));
+      if (kept.size) {
+        metadata.update((m) => {
+          const i = m.file_data.headers.indexOf("file_name");
+          const headers = [...new Set([...m.file_data.headers, ...before.headers])];
+          const rows = m.file_data.rows.map((r) => {
+            const old = kept.get(r[i]);
+            return headers.map((h) => {
+              const o = old ? old[before.headers.indexOf(h)] : undefined;
+              const n = r[m.file_data.headers.indexOf(h)];
+              return (o ?? "") !== "" ? o : (n ?? "");
+            });
+          });
+          return { ...m, file_data: { headers, rows } };
+        });
+      }
+      if (result) uploadNote.set(result);
+    }
+  }
+}
+
+// ── Web: choose first, then upload with progress ─────────────────────────
+// Dropped or chosen files wait in a list; nothing leaves the computer until
+// "Upload all". Then they go one at a time, so the screen can show which
+// file, how far, how fast, and Cancel can stop it.
+
+export const pending = writable([]);       // File objects waiting to go
+export const progress = writable(null);    // { sent, total, file, index, count, started } while uploading
+export const BIG_BYTES = 1024 ** 3;        // above this, warn that the server will be slow
+// The server's limit for one upload folder, and how much this one holds
+export const limits = writable({ max: null, used: 0 });
+export async function refreshLimits() {
+  const r = await invoke("web_limits", { folder: get(fcsFolder) || "" }).catch(() => null);
+  if (r) limits.set({ max: r.max_upload_bytes, used: r.used_bytes });
+}
+
+export function addPending(files) {
+  const ok = Array.from(files).filter((f) => /\.(fcs|xlsx)$/i.test(f.name));
+  const skipped = Array.from(files).length - ok.length;
+  pending.update((list) => {
+    const byName = new Map(list.map((f) => [f.name, f]));
+    for (const f of ok) byName.set(f.name, f);       // the same name again replaces it
+    return [...byName.values()];
+  });
+  if (skipped) uploadNote.set({ kind: "warn", text: `${skipped} ${skipped === 1 ? "file was" : "files were"} left out. Only .fcs files and the metadata sheet (.xlsx) can be uploaded.` });
+}
+// Gate first (beta): what the gate helper handed back. The gated files take
+// the place of their originals in the waiting list; the record of the gates
+// stays here for the screen to offer as downloads. Gating again (the gated
+// files, or others) keeps the earlier records too, in `earlier`, oldest first.
+// `names` are the gated files' names and `failed` the files Gate first could
+// not use, which are still in the list as they came.
+export const gateRecord = writable(null);   // { gates, files, kept, of, skipped, failed, names, json, xml, earlier } or null
+export function applyGated(result) {
+  const gone = new Set([...result.files.map((f) => f.from), ...result.skipped]);
+  const made = result.files.map((f) => new File([f.bytes], f.name, { type: "application/octet-stream" }));
+  pending.update((list) => {
+    const byName = new Map(list.filter((f) => !gone.has(f.name)).map((f) => [f.name, f]));
+    for (const f of made) byName.set(f.name, f);
+    return [...byName.values()];
+  });
+  gateRecord.update((before) => ({
+    gates: result.gates, files: made.length, skipped: result.skipped, failed: result.failed || [],
+    names: [...(before?.names || []), ...made.map((f) => f.name)],
+    kept: result.files.reduce((n, f) => n + f.events, 0), of: result.files.reduce((n, f) => n + f.of, 0),
+    json: result.gatesJson, xml: result.gatesXml,
+    earlier: before ? [...before.earlier, { gates: before.gates, json: before.json, xml: before.xml }] : [],
+  }));
+}
+export function removePending(name) { pending.update((l) => l.filter((f) => f.name !== name)); }
+export function clearPending() { pending.set([]); }
+
+let current = null;   // the request in flight, for Cancel
+let cancelled = false;
+export function cancelUpload() { cancelled = true; current?.abort(); }
+
+export async function uploadAll() {
+  // The sheet goes last, so it is read once every FCS file is there
+  const files = [...get(pending)].sort((a, b) => /\.xlsx$/i.test(a.name) - /\.xlsx$/i.test(b.name));
+  if (!files.length) return;
+  const total = files.reduce((n, f) => n + f.size, 0);
+  cancelled = false;
+  uploading.set(true);
+  uploadNote.set(null);
+  // The folder may have gone in the nightly clear-out: then a fresh one is made
+  const wasCleared = !(await checkUploadFolder());
+  let folder = get(fcsFolder) || null, sentBefore = 0;
+  const names = [];
+  progress.set({ sent: 0, total, file: files[0].name, index: 0, count: files.length, started: Date.now() });
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      progress.update((p) => ({ ...p, file: f.name, index: i }));
+      const { done, xhr } = uploadFileWithProgress(f, folder, (b) => progress.update((p) => ({ ...p, sent: sentBefore + b })));
+      current = xhr;
+      const body = await done;
+      folder = body.folder;
+      names.push(...body.files);
+      sentBefore += f.size;
+      pending.update((l) => l.filter((x) => x !== f));   // this one is safely there
+    }
+    current = null;
+    progress.update((p) => ({ ...p, sent: total, file: "", reading: true }));
+    await afterUpload(folder, names);
+    // keep saying why the earlier files are gone, beside what this upload found
+    if (wasCleared) uploadNote.update((n) => ({ kind: "warn", text: (isLocal ? "Your earlier uploads were no longer in your MARMOT folder, so these files went into a fresh folder." : "The nightly clear-out had removed your earlier uploads, so these files went into a fresh folder.") + (n ? " " + n.text : "") }));
+    await refreshLimits();
+  } catch (e) {
+    if (folder && names.length) await afterUpload(folder, names).catch(() => {});   // keep what did arrive
+    uploadNote.set(cancelled
+      ? { kind: "warn", text: `Upload cancelled. ${names.length} of ${files.length} files arrived; the rest are still in the list.` }
+      : { kind: "warn", text: "The upload failed. " + (e.message || e) + " The files that didn't arrive are still in the list." });
+  } finally {
+    current = null;
+    uploading.set(false);
+    progress.set(null);
+  }
+}

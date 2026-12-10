@@ -45,7 +45,7 @@ fn name_key(s: &str) -> String {
         .to_uppercase()
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn read_extension_summary(results_dir: String) -> Result<ExtensionSummary, String> {
     let dir = Path::new(&results_dir);
     if !dir.is_dir() {

@@ -1,0 +1,30 @@
+/* MARMOT web app: shared look for the setup screens (the marmot palette). */
+.mw {
+  --bg: #F3EFE7; --card: #FFFFFF; --line: #E6DDD1; --line2: #D6CABB; --soft: #EFE8E2;
+  --ink: #2E241C; --brown: #4A3728; --muted: #6B5A4B; --faint: #8C7B6B;
+  --teal: #2E7D79; --teal-dk: #1F5653; --teal-bg: #DCEEED; --teal-line: #9FCFCB; --teal-tint: #F1F8F7;
+  --amber-bg: #F8E6D8; --amber: #7A3C12; --red: #B3261E; --red-bg: #FBEDEB; --red-line: #E5AFAA;
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink);
+  background: var(--bg); height: 100vh; overflow-y: auto; display: flex; flex-direction: column;
+}
+/* The page scrolls inside .mw: nothing in it may shrink to fit, or the
+   banner gets squashed on long pages and changes height from step to step */
+.mw > * { flex-shrink: 0; }
+.mw h1 { margin: 0; font-family: "Space Grotesk", Inter, sans-serif; font-weight: 600; font-size: 28px; color: var(--brown); }
+.mw .lede { margin: 8px 0 0; font-size: 15px; line-height: 1.5; color: var(--muted); max-width: 75ch; }
+.mw .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: clamp(18px, 1.6vw, 24px); }
+.mw .card h2 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+.mw .hint { font-size: 13px; line-height: 1.5; color: var(--muted); }
+.mw a { color: var(--teal); }
+.mw .btn { font: inherit; font-size: 13px; padding: 7px 12px; border: 1px solid var(--line2); border-radius: 8px; background: #fff; color: var(--ink); cursor: pointer; }
+.mw .btn:hover { border-color: var(--teal-line); }
+.mw .btn.sm { font-size: 12px; padding: 4px 10px; }
+.mw .primary { font: inherit; font-size: 15px; font-weight: 500; padding: 11px 20px; border-radius: 8px; border: none; background: var(--teal); color: #fff; cursor: pointer; }
+.mw .primary:disabled { background: var(--line); color: var(--faint); cursor: not-allowed; }
+.mw .back { font: inherit; font-size: 15px; padding: 11px 16px; border: none; background: none; color: var(--brown); cursor: pointer; }
+.mw .lnk { font: inherit; font-size: 13px; color: var(--teal); background: none; border: none; padding: 0; cursor: pointer; }
+.mw input[type=text], .mw input[type=number], .mw select { font: inherit; font-size: 14px; padding: 7px 10px; border: 1px solid var(--line2); border-radius: 8px; background: #fff; color: var(--ink); }
+.mw input:focus, .mw select:focus, .mw button:focus-visible { outline: 2px solid var(--teal-line); outline-offset: 1px; }
+.mw .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; }
+.mw .footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.mw .footer .primary { margin-left: auto; }

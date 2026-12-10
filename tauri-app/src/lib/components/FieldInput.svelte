@@ -1,5 +1,5 @@
 <script>
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { openDialog as open } from "../platform.js";
   let { type = "text", value = $bindable(""), options = [], disabledOptions = [], label = "", info = "", placeholder = "", min = undefined, allowEmpty = false, emptyLabel = "", onchange = undefined, disabled = false } = $props();
 
   async function handleBrowseFolder() {

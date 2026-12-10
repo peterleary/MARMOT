@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gate helper</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="frame">
+  <div id="err" hidden></div>
+  <div class="banner"><b>Beta.</b> New, and still being tested, so please look at every gate. Your files are read here in your browser. Nothing is uploaded until you are back in MARMOT and press Upload all.</div>
+  <div class="top">
+    <h1>Gate first</h1>
+    <button id="cancel" hidden>Back without gating</button>
+  </div>
+  <p class="lead">For unmixed FCS files that have not been gated yet. The marmots draw gates on every sample, on the plots you know from FlowJo. Start from the usual three or build your own cascade. Pick any two channels, draw the gate, and the next gate works on what it kept. Drag a corner or the whole gate, and everything after it follows. Nothing is gated without you seeing it.</p>
+  <p class="status" id="status">Reading the files…</p>
+  <div class="note warn" id="loadNotes" hidden></div>
+
+  <div class="steps" id="steps"></div>
+
+  <div class="card" id="empty" hidden><p class="caveat" style="margin:0" id="emptyTxt"></p></div>
+
+  <div class="grid" id="work" hidden>
+    <div class="card">
+      <table>
+        <thead><tr><th>Sample</th><th class="r">Kept by this gate</th></tr></thead>
+        <tbody id="samples"></tbody>
+      </table>
+      <p class="caveat"><span class="dot" style="margin-left:0"></span> The marmots weren't sure. Please look. &nbsp; <span class="moved" style="margin-left:0">moved</span> You changed it.</p>
+    </div>
+    <div class="card">
+      <div class="chan">
+        <label>This gate is called<input id="gname" type="text"></label>
+        <label>Across (x)<select id="gx"></select></label>
+        <label>Up (y)<select id="gy"></select></label>
+        <label>&nbsp;<span style="display:flex;gap:6px;flex-wrap:wrap"><button id="flip" title="Keep the cells on the other side of the gate's edge">Keep the other side</button><button id="remove">Remove this gate</button></span></label>
+      </div>
+      <div class="head">
+        <h2 id="title"></h2>
+        <div class="kept"><b id="keptPct"></b> <span id="keptTxt"></span></div>
+      </div>
+      <canvas id="big"></canvas>
+      <div class="ctrl">
+        <span class="crumbs" id="crumbs"></span>
+        <span style="flex:1"></span>
+        <button id="drawNew" class="primary">Draw my own gate</button>
+        <button id="reset">Back to the marmots' gate</button>
+        <button id="toAll">Copy this gate to every sample</button>
+      </div>
+      <div class="note" id="note"></div>
+      <div class="minis" id="minis"></div>
+    </div>
+  </div>
+
+  <div class="card" id="summary" hidden>
+    <div class="head"><h2>What the gates leave</h2><div class="kept" id="sumHead"></div></div>
+    <table class="sum">
+      <thead><tr id="sumHeadRow"></tr></thead>
+      <tbody id="sumBody"></tbody>
+      <tfoot><tr id="sumFoot"></tr></tfoot>
+    </table>
+    <div class="note warn" id="sumWarn" hidden></div>
+    <div class="foot">
+      <p class="caveat" style="margin:0;max-width:70ch">The marmots make one gated FCS file per sample, with every event that sits inside the last gate, in its original order and with every channel. Those take the place of your files in the upload list. They also write down the gates themselves, for you to download. Your original files are not changed.</p>
+      <button class="primary" id="export">Gate and carry on to MARMOT</button>
+    </div>
+    <div class="note ok" id="result" hidden></div>
+  </div>
+
+  <p class="caveat"><b>On the plot.</b> "Draw my own gate" starts from an empty plot. Click to place each corner, then click the first corner again to close it. Or keep the marmots' gate and drag a corner to reshape it, drag inside it to move it, double-click an edge to add a corner, double-click a corner to remove it. Cells beyond the end of an axis are piled up on its edge, and a gate that reaches the edge takes them in. &nbsp; <b>A guide only.</b> The marmots can suggest a gate for single cells, for live cells, and wherever the cells fall into two clear clouds, and they flag anything they are unsure of. For any other pair of channels you draw the gate yourself.</p>
+  <p class="credit">Gating maths by Kestrel (MIT), used unchanged. Screen by the marmots. <a href="https://github.com/maxjcarlino/Kestrel" target="_blank" rel="noopener">https://github.com/maxjcarlino/Kestrel</a></p>
+</div>
+
+<script>
+// Anything that goes wrong lands in a red box at the top of the page, never only in the console.
+window.showError = function (e, where) {
+  var box = document.getElementById("err"), b = document.createElement("b"), pre = document.createElement("pre");
+  var msg = e && e.message ? e.message : String(e);
+  b.textContent = "Something went wrong" + (where ? " while " + where : "") + ". " + msg;
+  pre.textContent = e && e.stack ? String(e.stack) : "(no stack)";
+  box.appendChild(b); box.appendChild(pre); box.hidden = false;
+  if (window.console) console.error(e);
+};
+window.addEventListener("error", function (ev) { window.showError(ev.error || ev.message || "Unknown error", "running the page"); });
+window.addEventListener("unhandledrejection", function (ev) { window.showError(ev.reason || "Unknown error", "waiting for something to finish"); });
+</script>
+<script type="module">
+import("./app.js").catch(function (e) { window.showError(e, "loading the page code"); });
+</script>
+</body>
+</html>

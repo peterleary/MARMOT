@@ -102,7 +102,8 @@
                 <span class="col-help" tabindex="0" role="button" aria-label={columnConfig[colIdx].help}
                   onmouseenter={(e) => showHelp(e, columnConfig[colIdx].help)} onmouseleave={hideHelp}
                   onfocus={(e) => showHelp(e, columnConfig[colIdx].help)} onblur={hideHelp}
-                  onclick={(e) => showHelp(e, columnConfig[colIdx].help)}>ⓘ</span>
+                  onclick={(e) => showHelp(e, columnConfig[colIdx].help)}
+                  onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showHelp(e, columnConfig[colIdx].help); } }}>ⓘ</span>
               {/if}
               <button class="remove-col" onclick={() => removeColumn(colIdx)} title="Remove column">&times;</button>
             </th>

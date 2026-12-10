@@ -1,6 +1,8 @@
 <script>
-  import { invoke } from "@tauri-apps/api/core";
-  import { open, save } from "@tauri-apps/plugin-dialog";
+  import { invoke } from "../platform.js";
+  import { openDialog as open, saveDialog as save } from "../platform.js";
+  import { isWeb, pickFiles } from "../platform.js";
+  import { webUpload, uploading } from "../utils/web-upload.js";
   import { metadata, isDirty, fcsFolder, runName,
            preflightReport, preflightChecking } from "../stores/metadata.js";
   import { pipelineState, rscriptPath, quartoPath, launchPipeline,
@@ -10,6 +12,7 @@
   import PreflightPanel from "./PreflightPanel.svelte";
 
   let { onActiveTab = () => {} } = $props();
+
 
   let showPreflight = $state(false);
   let preflightBtnEl;
@@ -54,6 +57,11 @@
   }
 
   async function handleOpen() {
+    if (isWeb) {
+      const files = await pickFiles({ accept: ".xlsx", multiple: false });
+      if (files.length) await webUpload(files);
+      return;
+    }
     const selected = await open({
       title: "Open MARMOT Metadata",
       filters: [{ name: "Excel", extensions: ["xlsx"] }],
@@ -76,6 +84,10 @@
 
   async function handleSave() {
     let path = $metadata.path;
+    if (!path && isWeb) {
+      if (!$fcsFolder) { alert("Upload your FCS files first: the sheet is saved beside them."); return; }
+      path = $fcsFolder + "/MARMOT_Metadata.xlsx";
+    }
     if (!path) {
       path = await save({
         title: "Save MARMOT Metadata",
@@ -106,6 +118,11 @@
   }
 
   async function handleBrowse() {
+    if (isWeb) {
+      const files = await pickFiles({ accept: ".fcs,.FCS,.xlsx", multiple: true });
+      if (files.length) await webUpload(files);
+      return;
+    }
     const selected = await open({ directory: true, title: "Select FCS folder" });
     if (!selected) return;
     try {
@@ -213,7 +230,7 @@
       class="btn"
       onclick={handleBrowse}
       title="Point MARMOT at a folder of .fcs files. Enumerates files, fills in file_name / sample_id, and peeks the first file to pre-fill the marker panel."
-    >Open FCS Folder…</button>
+    >{isWeb ? ($uploading ? "Uploading…" : "Upload FCS files…") : "Open FCS Folder…"}</button>
     <button class="btn" onclick={handleSave} title="Save metadata Excel">Save{$isDirty ? " *" : ""}</button>
 
     {#if $metadata.path || $fcsFolder}

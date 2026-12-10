@@ -41,18 +41,15 @@ pub fn launch_shiny_app(
     // Option C: kill any existing Shiny instance before starting a new one
     runner::kill_shiny(shiny_process.inner());
 
-    let safe_path = r_files_path
-        .replace('\\', "/")
-        .replace('"', "\\\"");
-    let r_expr = format!(
-        "MARMOT::shinyMarmot(marmot_output=\"{}\")",
-        safe_path
-    );
+    // The folder reaches R as data (an environment variable), never as part
+    // of the R code, as the run name and metadata path do in spawn_pipeline
+    let r_expr = "MARMOT::shinyMarmot(marmot_output=Sys.getenv('MARMOT_SHINY_OUTPUT'))";
 
     let enriched_path = runner::enrich_path();
 
     let mut cmd = new_command(&rscript_path);
-    cmd.args(["-e", &r_expr])
+    cmd.args(["-e", r_expr])
+        .env("MARMOT_SHINY_OUTPUT", r_files_path.replace('\\', "/"))
         .env("PATH", &enriched_path)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());

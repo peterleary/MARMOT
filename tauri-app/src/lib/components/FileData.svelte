@@ -1,5 +1,5 @@
 <script>
-  import { open } from "@tauri-apps/plugin-dialog";
+  import { openDialog as open } from "../platform.js";
   import { metadata, isDirty } from "../stores/metadata.js";
   import { scanFcsFolder } from "../utils/fcs-scan.js";
   import EditableTable from "./EditableTable.svelte";
