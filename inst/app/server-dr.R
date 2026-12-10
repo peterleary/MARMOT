@@ -274,7 +274,7 @@ umapReactive <- eventReactive(
             pch    = 21,
             alpha  = inputs$pointAlphaUMAP,
             size   = inputs$pointSizeUMAP,
-            stroke = input$borderSizeUMAP %||% 2,
+            stroke = input$borderSizeUMAP %||% 1.5,
             colour = input$umapBorderColour %||% "black",
             aes(fill = .data[[plot_column]])
           ) +
