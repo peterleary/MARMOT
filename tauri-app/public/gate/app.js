@@ -320,10 +320,10 @@ $('export').addEventListener('click', safe(async () => {
   btn.textContent = 'The marmots are writing…';
   try {
     await new Promise((r) => setTimeout(r, 30));   // let the button repaint first
-    const files = buildExport(Array.from(unread));
-    // Every file is read back and compared with the original before it goes anywhere
+    const files = await buildExport(Array.from(unread), (t) => { btn.textContent = t; });
+    // Every file is read back and compared with the original file before it goes anywhere
     const bad = files.filter((f) => f.check);
-    if (bad.length) throw new Error(`The gated file for ${bad.map((f) => f.sample).join(', ')} did not match its original when read back (${bad[0].check}). Nothing was handed on.`);
+    if (bad.length) throw new Error(`The gated file for ${bad.map((f) => f.sample).join(', ')} did not match its original when checked (${bad[0].check}). Nothing was handed on.`);
     const gated = files.filter((f) => f.body && !f.text);
     const skipped = files.filter((f) => f.skipped).map((f) => f.sample);
     const text = (n) => (files.find((f) => f.name === n) || {}).body || '';
@@ -356,9 +356,10 @@ async function loadFiles(files) {   // File objects, read one at a time so only 
   for (const f of files) {
     $('status').textContent = `Reading ${f.name}…`;
     await new Promise((r) => setTimeout(r, 0));   // let the line above show
-    try { addSample(f.name, await f.arrayBuffer()); unread.delete(f.name); turnedAway.delete(f.name); } catch (e) {
+    // The File itself is kept: the gated file is copied out of it again when it is written
+    try { addSample(f.name, await f.arrayBuffer(), f); unread.delete(f.name); turnedAway.delete(f.name); } catch (e) {
       unread.add(f.name);
-      // A file Kestrel cannot keep exactly is turned away with a plain note; anything else is an error
+      // A file whose events cannot be copied exactly is turned away with a plain note; anything else is an error
       if (e.rejected) { turnedAway.set(f.name, e.message); continue; }
       e.message = `${f.name} could not be read. ${e.message}`;
       failed.push(e);

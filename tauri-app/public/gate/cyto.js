@@ -4,16 +4,15 @@
 // gets written out. See NOTES.md for the list of Kestrel functions used and why.
 
 import { parseFCS, classifyChannel, keywordGetter } from './vendor/kestrel/src/core/fcs-parse.js';
-import { writeFCS } from './vendor/kestrel/src/core/fcs-write.js';
 import { makeTransform, normalizeSpec } from './vendor/kestrel/src/core/transforms.js';
 import { estimateLogicleW } from './vendor/kestrel/src/core/logicle.js';
 import { evaluateGate, polygonToScale, ROOT, EDGE_LO, EDGE_HI } from './vendor/kestrel/src/core/gates.js';
 import { autoPregate, findLiveThreshold, findCells, smooth1d, simplifyPolygon, guessPregateChannels } from './vendor/kestrel/src/core/autogate.js';
 import { exportGatingML } from './vendor/kestrel/src/core/gatingml.js';
+import { analyseFCS, matchesKestrel, writeGated, checkGated, LayoutError } from './bytecopy.js';
 
 export const KESTREL_COMMIT = '05f0c7b';
 const SUGGEST_MAX = 200000;          // events a suggestion is worked out from (Kestrel's own app uses the same number)
-const KEEP_SPILLOVER_KEYWORD = true; // carry the original $SPILLOVER text into the gated files, untouched and unused
 const VIABILITY = /viab|live|dead|zombie|fvs/i;
 
 export const S = {
@@ -29,22 +28,37 @@ export const S = {
 
 // ---------------------------------------------------------------- files
 
-export function addSample(fileName, buffer) {
+function namesOf(list, all) {
+  if (list.length === all) return 'every channel';
+  const names = list.map((c) => c.name);
+  return names.length > 6 ? `${names.slice(0, 5).join(', ')} and ${names.length - 5} more` : names.join(', ');
+}
+
+/**
+ * Load one file. `file` is the File it came from: the gated file is written by copying the kept events'
+ * bytes out of it again at the end (bytecopy.js), so its bytes are not held while you gate.
+ */
+export function addSample(fileName, buffer, file = null) {
   // applyGain false: Kestrel would otherwise divide every value by $PnG. We never alter values.
   // parseFCS reports $SPILLOVER in its result but does not apply it; nothing here ever does.
   const parsed = parseFCS(buffer, { applyGain: false });
-  // Kestrel reads every value into a 32-bit decimal and writes it back as one. That keeps a
-  // single-precision file, and whole numbers of up to 24 bits, exactly. Anything it would alter is
-  // turned away here, before any gate is drawn: the read-back check below could not catch it, as it
-  // compares with the values as read.
-  const inexact = [];
-  if (parsed.channels.some((c) => c.type === 'D')) inexact.push('it stores its values in double precision ($DATATYPE D)');
-  if (parsed.channels.some((c) => c.type === 'I' && typeof c.bits === 'number' && c.bits > 24)) inexact.push('it has integer channels of more than 24 bits');
-  if (parsed.channels.some((c) => c.logAmplified)) inexact.push('it has log-amplified integer channels ($PnE)');
-  if (inexact.length) {
-    const e = new Error(`${fileName} can't be gated here, because ${inexact.join(' and ')}. The gate helper could not keep those values exactly, so this file has to be gated elsewhere.`);
-    e.rejected = true;
-    throw e;
+  // The gated file is a byte copy of the kept events, so its values are the original's whatever the
+  // channel type. That needs a layout we can be sure of (list mode, whole bytes per channel, a data
+  // segment the size $TOT says), read the same way by Kestrel. Anything else is turned away.
+  let layout;
+  try {
+    layout = analyseFCS(new Uint8Array(buffer), parsed.datasetIndex);
+  } catch (e) {
+    if (!(e instanceof LayoutError)) throw e;
+    const r = new Error(`${fileName} can't be gated here, because ${e.message}. The gate helper could not copy its events exactly, so this file has to be gated elsewhere.`);
+    r.rejected = true;
+    throw r;
+  }
+  const differs = matchesKestrel(layout, parsed);
+  if (differs) {
+    const r = new Error(`${fileName} can't be gated here, because the gate helper could not be sure that it copies the same events the gating engine reads (${differs}). This file has to be gated elsewhere.`);
+    r.rejected = true;
+    throw r;
   }
   const index = new Map();
   const dupes = [];
@@ -52,12 +66,21 @@ export function addSample(fileName, buffer) {
   const root = new Uint32Array(parsed.nEvents);
   for (let i = 0; i < root.length; i++) root[i] = i;
   const s = {
-    name: fileName, stem: fileName.replace(/\.fcs$/i, ''), parsed, N: parsed.nEvents, index, root,
+    name: fileName, stem: fileName.replace(/\.fcs$/i, ''), parsed, N: parsed.nEvents, index, root, file, layout,
     scaledCache: new Map(), pops: [], popVer: [], gate: {}, sug: {}, flag: {}, moved: {}, cut: {}, warnings: [],
   };
   for (const w of parsed.warnings || []) s.warnings.push(w);
   if (dupes.length) s.warnings.push(`has more than one channel called ${dupes.join(', ')}. Only the first of each is used for gating.`);
   if (parsed.channels.some((c) => c.gain && c.gain !== 1)) s.warnings.push('has an amplifier gain ($PnG) on some channels. The values are used as stored, not divided by the gain.');
+  // Kestrel draws and gates on 32-bit decimals (about seven significant figures). Double precision, and
+  // whole numbers above 2^24 (unless $PnR keeps them below it), are rounded for that. Only the plots and
+  // the in-or-out decisions see the rounding; the gated file is copied byte for byte.
+  const P = parsed.channels.length;
+  const fine = parsed.channels.filter((c) => !c.logAmplified && (c.type === 'D'
+    || (c.type === 'I' && typeof c.bits === 'number' && c.bits > 24 && !(c.range > 0 && Math.ceil(Math.log2(c.range)) <= 24))));
+  if (fine.length) s.warnings.push(`has channels stored more finely than the plots can show (${namesOf(fine, P)}). They are drawn and gated with their values rounded to about seven significant figures. The gated file still holds every original value exactly.`);
+  const logged = parsed.channels.filter((c) => c.logAmplified);
+  if (logged.length) s.warnings.push(`has log-amplified channels (${namesOf(logged, P)}). They are drawn and gated as linear values worked out from the stored numbers ($PnE). The gated file keeps the stored numbers unchanged.`);
   const at = S.samples.findIndex((t) => t.name === fileName);
   if (at >= 0) S.samples[at] = s; else S.samples.push(s);
   return s;
@@ -463,50 +486,6 @@ export function startOrRefresh() {
 
 // ---------------------------------------------------------------- writing out
 
-function restoredKeywords(parsed) {
-  // Kestrel's writer rebuilds the per-channel keywords and keeps only $PnN, $PnS, $PnB, $PnE, $PnR, $PnV and $PnD.
-  // Everything else the original said about a channel ($PnTYPE, $PnG, PnDISPLAY ...) is handed back through the
-  // writer's own "extra" argument, word for word. $PnB, $PnE and $PnDATATYPE describe how the numbers are
-  // stored, so the writer's values stand.
-  const get = keywordGetter(parsed.keywords);
-  const allFloat = String(get('$DATATYPE') || '').trim().toUpperCase() === 'F' && parsed.channels.every((c) => c.type === 'F');
-  const out = {};
-  for (const [k, v] of Object.entries(parsed.keywords)) {
-    if (v === undefined || v === null) continue;
-    const K = k.toUpperCase();
-    const m = /^(\$?)P(\d+)([A-Z_]+)$/.exec(K);
-    if (m) {
-      if (m[1] === '$' && ['N', 'B', 'E', 'DATATYPE'].includes(m[3])) continue;
-      if (m[1] === '$' && m[3] === 'R' && !allFloat) continue;
-      out[m[1] === '$' ? K : k] = v;
-    } else if (KEEP_SPILLOVER_KEYWORD && ['$SPILLOVER', 'SPILL', '$SPILL', 'SPILLOVER'].includes(K)) {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
-function sameBits(a, b) { return a === b || (a !== a && b !== b); }
-
-/**
- * Read a file we just wrote back in and compare it, value for value, with the events it should hold,
- * as they were read into memory. It proves the writing and the choice of events. It does not prove that
- * the values in memory are the ones in the original file: that holds because only files Kestrel reads
- * exactly are let in (see addSample).
- */
-function checkWritten(bytes, s, idx) {
-  const back = parseFCS(bytes, { applyGain: false });
-  if (back.nEvents !== idx.length) return `holds ${back.nEvents} events, expected ${idx.length}`;
-  if (back.channels.length !== s.parsed.channels.length) return `has ${back.channels.length} channels, expected ${s.parsed.channels.length}`;
-  let bad = 0;
-  for (let p = 0; p < back.channels.length; p++) {
-    if (back.channels[p].name !== s.parsed.channels[p].name) return `channel ${p + 1} is called ${back.channels[p].name}, expected ${s.parsed.channels[p].name}`;
-    const a = back.columns[p], b = s.parsed.columns[p];
-    for (let k = 0; k < idx.length; k++) if (!sameBits(a[k], b[idx[k]])) bad++;
-  }
-  return bad ? `${bad} values differ from the original` : '';
-}
-
 /**
  * The gated file's name for each sample, in the order of S.samples. Two that would come out the same
  * (a.fcs and a.FCS), or the same as a name already `taken`, are numbered, so no file replaces another.
@@ -539,8 +518,10 @@ function gateKeywords(s, gateNames) {
 /**
  * Everything "Gate and carry on" writes: one gated FCS per sample, gates.json and gates.xml.
  * `taken` are file names the gated files must not take (files still waiting beside them).
+ * Each gated file is the kept events' bytes copied from the original File, then checked against it
+ * (bytecopy.js); a failed check is returned in `check`. `progress` gets a line to show while it works.
  */
-export function buildExport(taken = []) {
+export async function buildExport(taken = [], progress = () => {}) {
   if (!S.steps.length) throw new Error('There are no gates, so there is nothing to write.');
   const last = S.steps.length - 1;
   const files = [];
@@ -550,11 +531,12 @@ export function buildExport(taken = []) {
     const idx = s.pops[last];
     const name = names[k];
     if (!idx.length) { files.push({ name, skipped: 'No events are inside the last gate, so no file was written.', sample: s.name }); continue; }
-    const bytes = writeFCS({
-      channels: s.parsed.channels, columns: s.parsed.columns, nEvents: s.N, indices: idx, keywords: s.parsed.keywords, spillover: null,
-      extra: { ...restoredKeywords(s.parsed), ...gateKeywords(s, gateNames) },
-    });
-    files.push({ name, body: bytes, sample: s.name, events: idx.length, of: s.N, check: checkWritten(bytes, s, idx) });
+    if (!s.file) throw new Error(`The original of ${s.name} is no longer to hand, so its gated file cannot be written. Please load it again.`);
+    const extra = gateKeywords(s, gateNames);
+    progress(`Writing ${s.stem} (${k + 1} of ${S.samples.length})…`);
+    const bytes = await writeGated(s.file, s.layout, idx, extra);
+    progress(`Checking ${s.stem} (${k + 1} of ${S.samples.length})…`);
+    files.push({ name, body: bytes, sample: s.name, events: idx.length, of: s.N, check: await checkGated(bytes, s.file, s.layout, idx, s.parsed, extra) });
   }
 
   const round = (p) => p.map((v) => [v[0], v[1]]);
