@@ -46,6 +46,7 @@
 
 ## Fixed
 
+- **The app ran against an old MARMOT without saying so.** On a computer that still had MARMOT 1.x, the app counted MARMOT as installed, and a run set up without a metadata sheet stopped within seconds with "argument is of length zero". The app now checks the version, says which one it found, and offers *Update MARMOT first* where the Run button would be.
 - **Pressing Run while a run was going** showed "The marmots hit a rock" and lost sight of the run, which carried on unseen. The button now reads *See the run* until the run ends.
 - **Heatmap colour strips now match the maps.** In a run with ten or more clusters, the cluster colour strip beside every heatmap (markers by cluster, and samples by cluster) gave most clusters another cluster's colour, because the colours were handed over in 1, 2, 3 order and used in 1, 10, 11, 2 order. The heatmap values and the legend beside each heatmap were right; only the strip disagreed with the maps. A small cluster with no cell on the maps now gets a colour of its own too. Results unchanged; figures corrected.
 - **"Type" with a capital in *Marker Type*** (or with a stray space) is now read as "type" when choosing the clustering and map markers. Before, such a sheet clustered on every marker while the settings table said "type". Results corrected for those sheets.

@@ -14,7 +14,7 @@
   import ReadyPanel from "./ReadyPanel.svelte";
   import { startWebRun } from "./run.js";
   import { restore, saveSession, startAgain } from "./session.js";
-  import { rscriptPath, pipelineState, marmotInstalled, rChecked } from "../stores/pipeline.js";
+  import { rscriptPath, pipelineState, marmotInstalled, rChecked, packageStatus } from "../stores/pipeline.js";
   import { pending } from "../utils/web-upload.js";
   import { isLocal } from "../platform.js";
   import { ask, tell } from "./dialogs.js";
@@ -103,7 +103,9 @@
       <div class="insttop">
         <div>
           <h1>Install MARMOT</h1>
-          <p class="lede">{$rChecked && !$marmotInstalled
+          <p class="lede">{$rChecked && !$marmotInstalled && $packageStatus.marmotVersion
+            ? `This computer has MARMOT ${$packageStatus.marmotVersion}, which is too old for this app. Press Install MARMOT below to bring it up to date. Your results and files are not touched.`
+            : $rChecked && !$marmotInstalled
             ? "MARMOT's R package isn't on this computer yet. Press Install MARMOT below. The first time takes a while, as the marmots fetch a lot of packages."
             : "MARMOT's R package and its extras, on this computer. Come back here to update them."}</p>
         </div>
@@ -139,7 +141,7 @@
       {/if}
     </main>
     {#if step <= 4}
-      <div class="side"><ReadyPanel startRun={async () => { await startWebRun(); go(5); }} seeRun={() => go(5)} /></div>
+      <div class="side"><ReadyPanel startRun={async () => { await startWebRun(); go(5); }} seeRun={() => go(5)} install={() => (installing = true)} /></div>
     {/if}
   </div>
   {/if}
