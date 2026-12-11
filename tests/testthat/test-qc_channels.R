@@ -23,6 +23,14 @@ test_that("channels are found by instrument, ignoring capitals", {
   expect_false(any(res$unreadable))
 })
 
+test_that("FlowJo's compensation mark is looked past", {
+  f <- make_fcs(c("FSC-A", "FJComp-Sorted", "Comp-Size (FSC)", "FJComp-CD3", "Comp-"),
+                list("$CYT" = "FACSDiscover S8"))
+  res <- qc_ignore_channels(f)
+  expect_setequal(res$channel, c("FJComp-Sorted", "Comp-Size (FSC)"))
+  expect_setequal(res$reason, c("instrument flag", "imaging feature"))
+})
+
 test_that("another instrument's channels are not touched", {
   f <- make_fcs(c("FSC-A", "Sorted", "CD3"), list("$CYT" = "Aurora"))
   expect_equal(nrow(qc_ignore_channels(f)), 0)

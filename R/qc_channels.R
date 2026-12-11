@@ -53,10 +53,16 @@ qc_ignore_channels <- function(files, ignore_table = qc_ignore_table()) {
     n <- as.integer(kw[["$PAR"]])
     channel <- vapply(seq_len(n), function(i) trimws(unname(kw[sprintf("$P%dN", i)])), character(1))
     instrument <- trimws(unname(kw["$CYT"]))
-    hits <- if (is.na(instrument)) ignore_table[0, ] else
-      ignore_table[tolower(ignore_table$instrument) == tolower(instrument) & ignore_table$channel %in% channel, ]
-    out <- data.frame(channel = hits$channel, reason = hits$reason,
-                      unreadable = rep(FALSE, nrow(hits)), stringsAsFactors = FALSE)
+    # FlowJo marks the channels it compensated on export ("FJComp-UV1-A",
+    # "Comp-UV1-A"). The table knows a channel by its own name, so look past
+    # the mark; the channel is reported under the name the file gives it.
+    own <- sub("^(FJ)?Comp-(?=.)", "", channel, perl = TRUE, ignore.case = TRUE)
+    mine <- if (is.na(instrument)) ignore_table[0, ] else
+      ignore_table[tolower(ignore_table$instrument) == tolower(instrument), ]
+    at <- match(own, mine$channel)
+    at[channel %in% mine$channel] <- match(channel, mine$channel)[channel %in% mine$channel]
+    out <- data.frame(channel = channel[!is.na(at)], reason = mine$reason[at[!is.na(at)]],
+                      unreadable = rep(FALSE, sum(!is.na(at))), stringsAsFactors = FALSE)
     file_type <- unname(kw["$DATATYPE"])
     own_type <- vapply(seq_len(n), function(i) unname(kw[sprintf("$P%dDATATYPE", i)]), character(1))
     odd <- !is.na(own_type) & own_type != file_type
