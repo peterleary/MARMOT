@@ -6,6 +6,7 @@
 
 ## Added
 
+- **A pre-flight check for mixed compensation.** FlowJo marks the channels it compensated on export (`FJComp-`, or `Comp-`). If some files carry the mark and others do not, the pre-flight now warns and lists which is which, since the same marker would hold differently treated values from file to file.
 - **A new desktop app, and MARMOT in the browser.** The app is rebuilt around five steps: Your data, Groups and comparisons, Markers, Analysis, Run and results. Drop your FCS files on the window, and your metadata sheet too if you have one; without a sheet the marmots read the markers from the files and you fill in the rest on screen. A pre-flight check tells you what to fix before the run. The report and the Explorer open in your browser, and your files and results live in a `MARMOT` folder in your home folder. The same screens can be hosted on a server for a whole institute (`docker/HOSTING.md`).
 - **Gate first (beta).** Unmixed files straight from the cytometer can be gated in the app before the analysis: singlets, live cells and any other gate, drawn on every sample, with the marmots suggesting where a gate might go. Only the gated cells go on. The gating maths is [Kestrel](https://github.com/maxjcarlino/Kestrel) (MIT), used unchanged.
 - **Pick the cofactor by eye.** On the Markers step, see each marker's histogram at different cofactors before choosing.
@@ -33,6 +34,7 @@
 - **The Explorer.** Every map is listed once with a plain name, starting on the report's version, with "every cell" and "before batch correction" alongside. Feature plots fit their box and keep their markers when the plot type changes. Large runs start rasterised. Maps and feature plots start with a dot size of 1.3, and cell borders 2 thick.
 - **The desktop app.** The batch column is a dropdown of the File Data columns.
 - **An uploaded metadata sheet has a card of its own on the Analysis screen.** *Your sheet* holds the sheet's settings just as they arrived, and is where the screen opens. Changes are marked against the sheet, *Undo all* goes back to it, and after trying a preset one click brings the sheet's settings back. Before, the screen said the settings were filled in from Standard, and a preset replaced them with no way back.
+- **Channels exported from FlowJo are recognised.** The list of channels that are never markers now looks past FlowJo's `FJComp-` and `Comp-` marks, so `FJComp-Autofluorescence_005-A` is known as autofluorescence, in the app and in quality control. Results are unchanged.
 - **Raw detectors are kept out of sight on the Markers screen.** Raw detector, imaging feature and instrument flag channels never hold a marker, so they are no longer listed under *Other channels* (a FACSDiscover S8 file has over 200 of them). They stay left out of the analysis, as before. Scatter, light loss, time and the like are still listed, and can be dragged back up. Results are unchanged.
 - `Median_Markers_Per_Sample_Expression.xlsx` no longer has a `patient_id` column (it was a copy of `sample_id`). A user's own `patient_id` column is now kept, and can be a batch.
 - **Contrasts** may be written "A vs B", "A versus B" or "A v B" as well as "A over B"; the Overview says how each was read. An entry that cannot be read as two conditions now stops the run, where before it was silently skipped.
@@ -46,6 +48,7 @@
 
 ## Fixed
 
+- **The app ran against an old MARMOT without saying so.** On a computer that still had MARMOT 1.x, the app counted MARMOT as installed, and a run set up without a metadata sheet stopped within seconds with "argument is of length zero". The app now checks the version, says which one it found, and offers *Update MARMOT first* where the Run button would be.
 - **Pressing Run while a run was going** showed "The marmots hit a rock" and lost sight of the run, which carried on unseen. The button now reads *See the run* until the run ends.
 - **Heatmap colour strips now match the maps.** In a run with ten or more clusters, the cluster colour strip beside every heatmap (markers by cluster, and samples by cluster) gave most clusters another cluster's colour, because the colours were handed over in 1, 2, 3 order and used in 1, 10, 11, 2 order. The heatmap values and the legend beside each heatmap were right; only the strip disagreed with the maps. A small cluster with no cell on the maps now gets a colour of its own too. Results unchanged; figures corrected.
 - **"Type" with a capital in *Marker Type*** (or with a stray space) is now read as "type" when choosing the clustering and map markers. Before, such a sheet clustered on every marker while the settings table said "type". Results corrected for those sheets.

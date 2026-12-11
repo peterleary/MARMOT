@@ -272,13 +272,22 @@ pub fn get_r_info(rscript_path: &str) -> Result<(String, bool), String> {
     Ok((version, marmot))
 }
 
+/// The oldest MARMOT R package this app can run. The sheet the app writes has
+/// no rows for settings that 1.x insisted on (runInParallel, themeToUse), so a
+/// 1.x package stops within seconds with "argument is of length zero".
+macro_rules! OLDEST_MARMOT { () => { "1.99.0" } }
+
 /// Combined R status probe — runs a single Rscript invocation that returns
 /// (R version, MARMOT installed, {optional package availability}). Used at
 /// startup to avoid paying the Rscript boot cost twice. `get_r_info` and
 /// the legacy `query_installed_packages` both delegate here.
 ///
 /// Output format (single line on stdout):
-///   MARMOT_R_STATUS:<version>|<marmot>|{"Rphenograph":<b>,"PeacoQC":<b>,...}
+///   MARMOT_R_STATUS:<version>|<marmot>|{"Rphenograph":<b>,"PeacoQC":<b>,...,"marmotVersion":"<v>"}
+///
+/// <marmot> is true only for a MARMOT this app can run (OLDEST_MARMOT or
+/// newer). marmotVersion is whatever is installed ("" if none), so the
+/// screens can tell "not installed" from "too old".
 pub fn get_r_status(rscript_path: &str) -> Result<(String, bool, serde_json::Value), String> {
     // Single-line expression. On Windows, Rscript.exe with a multi-line
     // `-e` argument can get truncated/misparsed during CreateProcess
@@ -295,8 +304,11 @@ pub fn get_r_status(rscript_path: &str) -> Result<(String, bool, serde_json::Val
             "paste0('\"flowAI\":',req('flowAI')),",
             "paste0('\"PARC\":',py$PARC),",
             "paste0('\"pacmap\":',py$pacmap));",
+        "mv<-tryCatch(as.character(utils::packageVersion('MARMOT')),error=function(e)'');",
+        "ok<-nzchar(mv)&&utils::compareVersion(mv,'", OLDEST_MARMOT!(), "')>=0;",
+        "pairs<-c(pairs,paste0('\"marmotVersion\":\"',mv,'\"'));",
         "cat('MARMOT_R_STATUS:',R.version.string,'|',",
-            "req('MARMOT'),'|{',paste(pairs,collapse=','),'}\\n',sep='')"
+            "tolower(ok),'|{',paste(pairs,collapse=','),'}\\n',sep='')"
     );
     let output = new_command(rscript_path)
         .args(["-e", r_expr])

@@ -235,13 +235,31 @@ fn instrument_table() -> &'static Vec<(String, String, String)> {
     })
 }
 
-/// What the table says a channel is on this instrument (or on any, "*")
+/// The mark FlowJo puts in front of a channel's name when it exports a file
+/// with compensation applied: "FJComp-" for a matrix made or edited in
+/// FlowJo, "Comp-" for the one from the instrument. Returns the mark and the
+/// channel's own name ("" and the name as it is when there is no mark).
+pub fn comp_mark(channel: &str) -> (&'static str, &str) {
+    let ch = channel.trim();
+    for mark in ["FJComp-", "Comp-"] {
+        if ch.len() > mark.len() && ch.is_char_boundary(mark.len()) && ch[..mark.len()].eq_ignore_ascii_case(mark) {
+            return (mark, &ch[mark.len()..]);
+        }
+    }
+    ("", ch)
+}
+
+/// What the table says a channel is on this instrument (or on any, "*").
+/// A channel exported from FlowJo ("FJComp-UV1-A") is looked up under its
+/// name as written, then under its own name ("UV1-A").
 pub fn channel_kind(instrument: &str, channel: &str) -> Option<String> {
     let inst = instrument.to_lowercase();
     let ch = channel.trim();
-    instrument_table().iter()
-        .find(|(i, pat, _)| (i == &inst || i == "*") && glob_digits(pat, ch))
-        .map(|(_, _, k)| k.clone())
+    let (mark, own) = comp_mark(ch);
+    let look = |name: &str| instrument_table().iter()
+        .find(|(i, pat, _)| (i == &inst || i == "*") && glob_digits(pat, name))
+        .map(|(_, _, k)| k.clone());
+    look(ch).or_else(|| if mark.is_empty() { None } else { look(own) })
 }
 
 /// Match a channel name against a pattern where # stands for one or more digits
@@ -436,6 +454,15 @@ mod tests {
         assert_eq!(channel_kind("Aurora", "YG10-A").as_deref(), Some("raw detector"));
         assert_eq!(channel_kind("LSRII", "V450-A"), None);
         assert_eq!(channel_kind("Anything", "umap_x").as_deref(), Some("added by analysis software"));
+        // FlowJo's compensation mark is looked past
+        assert_eq!(channel_kind("FACSDiscover S8", "FJComp-Autofluorescence_005-A").as_deref(), Some("autofluorescence"));
+        assert_eq!(channel_kind("Aurora", "Comp-UV7-A").as_deref(), Some("raw detector"));
+        assert_eq!(channel_kind("Anything", "FJComp-AF-A").as_deref(), Some("autofluorescence"));
+        assert_eq!(channel_kind("LSRII", "FJComp-V450-A"), None);
+        assert_eq!(comp_mark("fjcomp-BV421-A"), ("FJComp-", "BV421-A"));
+        assert_eq!(comp_mark("Comp-PE-A"), ("Comp-", "PE-A"));
+        assert_eq!(comp_mark("Compound-A"), ("", "Compound-A"));
+        assert_eq!(comp_mark("Comp-"), ("", "Comp-"));
     }
 
     fn kv_of(cyt: &str, chans: &[(&str, &str)]) -> HashMap<String, String> {

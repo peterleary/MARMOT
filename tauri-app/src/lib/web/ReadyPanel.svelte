@@ -9,9 +9,12 @@
   import { runNameProblem } from "./run.js";
   import { checkUploadFolder, clearedOut } from "../utils/web-upload.js";
 
-  import { pipelineState } from "../stores/pipeline.js";
+  import { pipelineState, marmotInstalled, rChecked, packageStatus } from "../stores/pipeline.js";
 
-  let { startRun, seeRun } = $props();
+  let { startRun, seeRun, install } = $props();
+  // This computer has no MARMOT R package the app can run (none, or a 1.x
+  // one, which stops on the sheet this app writes): install before running
+  let needsMarmot = $derived(isLocal && $rChecked && !$marmotInstalled);
   // One run at a time: while one is going, the button leads back to it
   let running = $derived($pipelineState === "running");
 
@@ -180,6 +183,9 @@
   {#if running}
     <span class="hint">The marmots are still digging. Changes made here are for the next run.</span>
     <button type="button" class="primary run ready" onclick={seeRun}>See the run</button>
+  {:else if needsMarmot}
+    <span class="msg">{$packageStatus.marmotVersion ? `This computer has MARMOT ${$packageStatus.marmotVersion}, which is too old for this app.` : "MARMOT's R package isn't on this computer yet."}</span>
+    <button type="button" class="primary run ready" onclick={install}>{$packageStatus.marmotVersion ? "Update MARMOT first" : "Install MARMOT first"}</button>
   {:else}
   <button type="button" class="primary run" class:ready={pfOk && !nameProblem} disabled={!pfOk || !!nameProblem} onclick={run}>{!pfOk ? (!$fcsFolder ? "Upload your files first" : "Fix the pre-flight first") : nameProblem ? "Fix the run name first" : "Run MARMOT"}</button>
   {/if}

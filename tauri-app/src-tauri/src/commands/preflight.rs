@@ -907,6 +907,19 @@ struct ParsedFile {
     channels: Vec<String>,
 }
 
+/// How a file's channels are marked for compensation (see comp_mark)
+fn comp_kind(markers: &[FcsMarker]) -> &'static str {
+    let marks: HashSet<&'static str> = markers.iter()
+        .map(|m| super::filesystem::comp_mark(&m.short_name).0)
+        .filter(|m| !m.is_empty()).collect();
+    match (marks.contains("FJComp-"), marks.contains("Comp-")) {
+        (true, true) => "both FJComp- and Comp- channels",
+        (true, false) => "FJComp- channels (compensated in FlowJo)",
+        (false, true) => "Comp- channels (the instrument's compensation, applied on export)",
+        (false, false) => "no compensation mark",
+    }
+}
+
 fn format_cells(n: u64) -> String {
     let n = n as f64;
     if n < 1_000.0 { format!("{:.0}", n) }
@@ -976,6 +989,32 @@ fn check_fcs_content(metadata: &MetadataFile, fcs_dir: &Path) -> Vec<CheckResult
         }
         out.push(CheckResult::fail("panel_consistent", "All FCS files have identical channels", 3,
             format!("{} distinct panel variants across {} file(s)", sorted_groups.len(), parsed.len()), details));
+    }
+
+    // Compensation: FlowJo marks the channels it compensated on export
+    // ("FJComp-", or "Comp-" for the instrument's own matrix). Files with the
+    // mark and files without hold differently treated values for the same
+    // marker, and MARMOT would analyse them together without a word.
+    let mut by_mark: HashMap<&'static str, Vec<String>> = HashMap::new();
+    for p in &parsed {
+        by_mark.entry(comp_kind(&p.summary.markers)).or_default().push(p.name.clone());
+    }
+    if by_mark.len() <= 1 {
+        let what = by_mark.keys().next().copied().unwrap_or("no compensation mark");
+        out.push(CheckResult::pass("comp_consistent", "Files are compensated the same way", 3,
+            if what == "no compensation mark" { "No file carries FlowJo's compensation mark".to_string() }
+            else { format!("All {} file(s) have {}", parsed.len(), what) }));
+    } else {
+        let mut kinds: Vec<(&&'static str, &Vec<String>)> = by_mark.iter().collect();
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.1.len()));
+        let mut details: Vec<String> = vec![];
+        for (what, files) in &kinds {
+            details.push(format!("— {} file(s) with {} —", files.len(), what));
+            for f in files.iter() { details.push(format!("  {}", f)); }
+        }
+        out.push(CheckResult::warn("comp_consistent", "Files are compensated the same way", 3,
+            "Some files were exported with compensation applied and some were not. The same marker then holds differently treated values from file to file, which can look like a difference between samples. Export every file the same way.",
+            details));
     }
 
     // Build the union of every channel seen across files so the
@@ -1545,6 +1584,17 @@ mod tests {
         let mut m = base_metadata();
         m.pipeline_settings.push(mk_setting("RDataFolder", "/nonexistent/path/xyz"));
         assert_eq!(check_reload_folder(&m).status, Status::Fail);
+    }
+
+    #[test]
+    fn compensation_marks_are_told_apart() {
+        let mk = |names: &[&str]| -> Vec<FcsMarker> { names.iter().map(|n| FcsMarker {
+            short_name: n.to_string(), long_name: String::new(), is_scatter: false, why: String::new() }).collect() };
+        assert_eq!(comp_kind(&mk(&["FSC-A", "BV421-A", "Time"])), "no compensation mark");
+        assert!(comp_kind(&mk(&["FSC-A", "FJComp-BV421-A"])).starts_with("FJComp-"));
+        assert!(comp_kind(&mk(&["FSC-A", "Comp-BV421-A"])).starts_with("Comp-"));
+        assert!(comp_kind(&mk(&["Comp-PE-A", "FJComp-BV421-A"])).starts_with("both"));
+        assert_ne!(comp_kind(&mk(&["FJComp-BV421-A"])), comp_kind(&mk(&["BV421-A"])));
     }
 
     #[test]
