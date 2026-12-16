@@ -12,6 +12,7 @@ this folder as it is.
 - `bytecopy.js`: writes each gated file by copying the kept events' bytes
   out of the original file, and checks it. No screen code, so it also runs
   in Node.
+- `history.js`: Undo, and the list of changes beside it.
 - `plot.js`: drawing only.
 - `test/byte-copy.test.mjs`: tests for the writer, run with
   `node tauri-app/public/gate/test/byte-copy.test.mjs`.

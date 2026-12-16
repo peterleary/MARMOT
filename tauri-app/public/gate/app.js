@@ -38,7 +38,7 @@ const inView = () => (peek ? { ...S.steps[curStep], ...peek } : S.steps[curStep]
 
 let third = '';   // the channel that gives the cells their colour; none: how crowded it is
 let glowOf = { key: '' };
-/** Which values of that channel are dimmest and brightest: the middle 98% of all samples' cells, so a colour means the same in each. */
+/** Which values of that channel are dimmest and brightest: zero (or the lowest 1%) and the highest 1% of all samples' cells, so a colour means the same in each. */
 function glow() {
   const key = [third, tf(third).key, ...S.samples.map((s) => `${s.id}:${madeOf(s, third)}`)].join('|');
   if (glowOf.key === key) return glowOf;
@@ -48,7 +48,8 @@ function glow() {
     for (let i = 0; i < s.root.length; i += step) { const q = v[s.root[i]]; if (Number.isFinite(q)) some.push(c01(q)); }
   }
   some.sort((a, b) => a - b);
-  const lo = some[Math.floor(0.01 * some.length)] || 0, hi = some[Math.floor(0.99 * some.length)] || 1;
+  // dim starts at zero, not in the noise below it, or cells negative for the marker would look half bright
+  const lo = Math.max(some[Math.floor(0.01 * some.length)] || 0, c01(tf(third).scale(0))), hi = some[Math.floor(0.99 * some.length)] || 1;
   return (glowOf = { key, lo, hi: Math.max(hi, lo + 0.05) });
 }
 
