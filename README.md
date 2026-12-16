@@ -23,9 +23,7 @@ For additional information, guidelines, and tips, please refer to the [Wiki](htt
 
 Good news! A new standalone desktop app that can prepare and run the entire MARMOT pipeline — no code required - is here! Download the latest release for your platform from the [GitHub Releases page](https://github.com/peterleary/MARMOT/releases).
 
-- **macOS**: Download the `.zip`, unzip, and open MARMOT.app.
-  > **Important — macOS Gatekeeper:** Because the app is not signed with an Apple Developer certificate, macOS will block it on first launch.
-  > See the [Wiki](https://github.com/peterleary/MARMOT/wiki/Opening-the-MARMOT-App-on-macOS) for instructions on how to open it anyway.
+- **macOS** (Apple Silicon): Download the `.zip`, unzip it, and drag MARMOT into your Applications folder. The first time, press **Open** when macOS asks.
 - **Windows**: Download and run the `.msi` installer.
   > If SmartScreen warns "Windows protected your PC", click **More info** → **Run anyway**.
   > See the [Wiki](https://github.com/peterleary/MARMOT/wiki/Opening-the-MARMOT-App-on-Windows) for instructions on how to open it anyway.
@@ -37,10 +35,10 @@ Nonetheless, it is still **highly** recommended to run the couple of lines of R 
 
 ## Prerequisites
 
-You need **R** (version 4.5+) installed from [cloud.r-project.org](https://cloud.r-project.org/) and **Quarto** from [quarto.org](https://quarto.org/docs/get-started/) (required to render the HTML report). You'll also need a C/C++ compiler so that R packages can be built from source:
+You need **R** (version 4.5+) installed from [cloud.r-project.org](https://cloud.r-project.org/) and **Quarto** from [quarto.org](https://quarto.org/docs/get-started/) (required to render the HTML report; RStudio and Positron include it).
 
-- **macOS**: Install Xcode Command Line Tools (open Terminal, run `xcode-select --install`) and [Homebrew](https://brew.sh) (`/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"`). These provide the C compiler and system libraries that many R packages need. Homebrew's installer will also install Xcode CLT if you don't have it yet.
-- **Windows**: Install [Rtools](https://cran.r-project.org/bin/windows/Rtools/) — download the version matching your R (e.g. Rtools44 for R 4.4.x, Rtools45 for R 4.5.x).
+On macOS and Windows that is all, as the R packages come ready-built.
+
 - **Linux**: Install build tools and development headers: `sudo apt install build-essential libcurl4-openssl-dev libssl-dev libxml2-dev` (Ubuntu/Debian) or equivalent for your distro.
 
 ---
@@ -54,11 +52,11 @@ You have two options to install MARMOT:
 #
 ### 1) GUI App
 
-Go to the **Install** tab in the app. Here you can:
+Press **Install** at the top right. If MARMOT isn't on your computer yet, this screen opens by itself. Here you can:
 
-- Click **“Install MARMOT”** to install the pipeline  
-- Click **“Check Setup”** to verify your installation  
-- Optionally install additional features via **“Install Extras”**
+- Press **Install MARMOT** to install the pipeline
+- Press **Install Extras** for the original PARC, PaCMAP and Rphenograph, and Harmony (recommended)
+- Press **Check Setup** to see that everything works
 #
 ### 2) R Installation
 
@@ -88,30 +86,19 @@ You need [Quarto](https://quarto.org/docs/get-started/) to render reports. RStud
 
 ### 1) GUI App
 
-1. **Prepare your metadata**
-   - In the **Welcome** tab, click **“Download Template”**
-   - Either:
-     - Fill in the metadata externally (recommended), or  
-     - Enter metadata directly in the app
+1. **Your data.** Drop your FCS files on the window, and your metadata sheet if you have filled one in. Without a sheet, the marmots read the markers from the files and you fill in the rest on screen. Press **Upload all**, then give each file a condition.
 
-2. **Load your data**
-   - Go to the **Pipeline Setup** tab
-   - Click **“Open Metadata”** to load your completed metadata file  
-   - Alternatively, click **“Open FCS Folder”**
-     - This will automatically detect all `.fcs` files and prefill file names and markers  
-     - ⚠️ You must still complete the metadata manually in the app
+   💡 *Not gated yet?* Press **Gate first** before you upload. See the [Gate first guide](docs/gate-first.md).
 
-   💡 *Tip:* Keep your metadata file in the same folder as your `.fcs` files
+2. **Groups and comparisons.** Put the conditions in order and say which to compare.
 
-3. **Adjust settings**
-   - Review and modify:
-     - Study design  
-     - Settings  
-     - File annotations  
+3. **Markers.** Choose the markers for clustering, and their cofactors.
 
-4. **Run the pipeline**
-   - Click **“Run Pipeline”** and let MARMOT process your data
+4. **Analysis.** Pick a preset, or set each option yourself.
 
+5. **Run and results.** The **Pre-flight check** on the right says what still needs fixing. Press **Run MARMOT** and keep the app open until the marmots finish. The report and the Explorer open in your browser.
+
+Your files and results are kept in a `MARMOT` folder in your home folder. Your original files are not touched.
 
 #
 ### 2) R
@@ -200,8 +187,7 @@ The app provides:
 #
 ### 1) GUI App
 
-- Click the **Shiny link** immediately after the pipeline finishes  
-- Or go to the **Shiny** tab and select your results folder manually  
+- Press **Explore the results** when the run has finished
 
 #
 ### 2) R
