@@ -54,6 +54,7 @@
 ## Fixed
 
 - **Uploading files in batches no longer loses rows from your metadata sheet.** The rows for files still to come, with what was filled in for them, were dropped when the next batch arrived without the sheet.
+- **The samples table shows as soon as your files are uploaded.** It could stay hidden until you went to another step and back.
 - **A metadata sheet filled in before gating now works with Gate first.** The sheet listed `a.fcs` while the gated file is called `a_gated.fcs`, so the pre-flight stopped the run. Each row now follows its file to the gated one, with its sample name, condition and everything else.
 - **The app ran against an old MARMOT without saying so.** On a computer that still had MARMOT 1.x, the app counted MARMOT as installed, and a run set up without a metadata sheet stopped within seconds with "argument is of length zero". The app now checks the version, says which one it found, and offers *Update MARMOT first* where the Run button would be.
 - **Pressing Run while a run was going** showed "The marmots hit a rock" and lost sight of the run, which carried on unseen. The button now reads *See the run* until the run ends.

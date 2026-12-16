@@ -19,30 +19,13 @@ export async function scanFcsFolder(selectedPath) {
 
   const files = await invoke("scan_fcs_folder", { path: selectedPath });
 
+  // (a new object each time: the screens redraw only when they are given one)
   metadata.update((m) => {
-    if (!m.file_data.headers.includes("file_name")) {
-      m.file_data.headers = [
-        "file_name",
-        "sample_id",
-        "condition",
-        ...m.file_data.headers.filter(
-          (h) => !["file_name", "sample_id", "condition"].includes(h)
-        ),
-      ];
-    }
-
-    const fnIdx = m.file_data.headers.indexOf("file_name");
-    const sidIdx = m.file_data.headers.indexOf("sample_id");
-
-    m.file_data.rows = files.map((fname) => {
-      const row = m.file_data.headers.map(() => "");
-      row[fnIdx] = fname;
-      if (sidIdx >= 0) {
-        row[sidIdx] = fname.replace(/\.fcs$/i, "");
-      }
-      return row;
-    });
-    return m;
+    const was = m.file_data.headers, first = ["file_name", "sample_id", "condition"];
+    const headers = was.includes("file_name") ? was : [...first, ...was.filter((h) => !first.includes(h))];
+    const rows = files.map((fname) => headers.map((h) =>
+      h === "file_name" ? fname : h === "sample_id" ? fname.replace(/\.fcs$/i, "") : ""));
+    return { ...m, file_data: { headers, rows } };
   });
 
   isDirty.set(true);
@@ -109,24 +92,16 @@ function autoFillMarkers(peeked, sourceFile) {
       return m;
     }
 
-    const nRows = Math.max(
-      m.study_data.rows.length,
-      includeNames.length,
-      excludeNames.length
-    );
-    while (m.study_data.rows.length < nRows) {
-      m.study_data.rows.push(m.study_data.headers.map(() => ""));
-    }
-    for (let i = 0; i < includeNames.length; i++) {
-      m.study_data.rows[i][mkIdx] = includeNames[i];
-    }
-    if (exIdx >= 0) {
-      for (let i = 0; i < excludeNames.length; i++) {
-        m.study_data.rows[i][exIdx] = excludeNames[i];
-      }
-    }
+    const blank = m.study_data.headers.map(() => "");
+    const n = Math.max(m.study_data.rows.length, includeNames.length, excludeNames.length);
+    const rows = Array.from({ length: n }, (_, i) => {
+      const r = [...(m.study_data.rows[i] || blank)];
+      if (i < includeNames.length) r[mkIdx] = includeNames[i];
+      if (exIdx >= 0 && i < excludeNames.length) r[exIdx] = excludeNames[i];
+      return r;
+    });
     filled = true;
-    return m;
+    return { ...m, study_data: { ...m.study_data, rows } };
   });
 
   if (filled) {
