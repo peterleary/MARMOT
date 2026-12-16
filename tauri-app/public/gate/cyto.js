@@ -150,10 +150,15 @@ export function compBlocks() {
 function startMatrix(s = S.samples.find((t) => t.spill.names)) {
   if (s && s.spill.names) return copyMatrix(s.spill);
   const layout = { little: true };
-  // MARMOT's own rule for a marker: a name of its own, not just the channel's again. It leaves out the raw
-  // detectors and shape measurements of spectral and imaging instruments. Files without any names use every channel.
-  const own = (c) => !!c.label && c.label.trim() !== c.name.trim(), named = S.channels.some((c) => c.kind === 'fluor' && own(c));
-  return emptyMatrix(S.channels.filter((c) => c.kind === 'fluor' && (!named || own(c)) && S.samples.every((t) => !whyNotChannels([c.name], t.parsed, layout))).map((c) => c.name));
+  return emptyMatrix(markers().filter((c) => c.kind === 'fluor' && S.samples.every((t) => !whyNotChannels([c.name], t.parsed, layout))).map((c) => c.name));
+}
+/**
+ * The channels that are markers, by MARMOT's own rule: a name of its own, not just the channel's again. It leaves
+ * out the raw detectors and shape measurements of spectral and imaging instruments. Files without any names use every channel.
+ */
+export function markers() {
+  const own = (c) => !!c.label && c.label.trim() !== c.name.trim(), all = S.channels.filter(isFluor), named = all.some(own);
+  return all.filter((c) => !named || own(c));
 }
 export const matricesDiffer = () => { const w = S.samples.filter((s) => s.spill.names); return w.some((s) => !sameMatrix(s.spill, w[0].spill)); };
 /** Files that all carry a usable matrix nobody has applied. */

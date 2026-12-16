@@ -3,7 +3,7 @@
 
 import { polygonToScale } from './vendor/kestrel/src/core/gates.js';
 import { vertexFromScale, translateGeometry, pointInPolygon, distToSegment } from './vendor/kestrel/src/core/gate-geometry.js';
-import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport, saveState, restoreState, matrixOf, compBlocks, matricesDiffer, compWaiting, compInWords, setCompMode, editSpill, resetOwn, settleComp, pairView, madeOf, chan, setAxis, axisOf, roomFor, gateTf, drawnHere, gateInView } from './cyto.js';
+import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport, saveState, restoreState, matrixOf, compBlocks, matricesDiffer, compWaiting, compInWords, setCompMode, editSpill, resetOwn, settleComp, pairView, madeOf, chan, setAxis, axisOf, roomFor, gateTf, drawnHere, gateInView, markers } from './cyto.js';
 import { draw, frame, mapper, clearPlotCache } from './plot.js';
 
 const LIVE_COUNT_MAX = 200000;   // above this many cells the percentage waits for you to let go of the mouse
@@ -11,6 +11,7 @@ const LIVE_COUNT_MAX = 200000;   // above this many cells the percentage waits f
 let curStep = 0, cur = 0, view = 'gate';
 let drag = null, drawing = null;   // drawing: the corners clicked so far for a gate drawn from scratch
 let exported = null;
+let peek = null;   // { x, y }: another pair of channels on show, while the gate stays on its own
 const unread = new Set();   // names of files that could not be read, or cannot be gated here
 const turnedAway = new Map();   // file name -> why it cannot be gated here, shown with the other notes about the files
 
@@ -28,10 +29,13 @@ const safe = (fn, where) => (...args) => {
 };
 const big = $('big');
 
+/** The gate on screen, with the pair of channels in view: its own, or the one you are looking at meanwhile. */
+const inView = () => (peek ? { ...S.steps[curStep], ...peek } : S.steps[curStep]);
+
 // ---------------------------------------------------------------- drawing a plot
 
 function plotData(si, big_) {
-  const s = S.samples[si], st = S.steps[curStep];
+  const s = S.samples[si], st = inView();
   const tx = tf(st.x), ty = tf(st.y);
   return {
     big: big_, key: `${si}|${st.id}|${st.x}|${st.y}|${tx.key}|${ty.key}|${parentVer(s, curStep)}|${madeOf(s, st.x)}|${madeOf(s, st.y)}`,
@@ -42,6 +46,7 @@ function plotData(si, big_) {
 function drawBig(livePct) {
   const s = S.samples[cur], st = S.steps[curStep], d = plotData(cur, true);
   if (drawing) { d.sketch = drawing; return draw(big, d); }
+  if (peek) return draw(big, d);   // only the cells: the gate belongs to another pair
   ({ corners: d.poly, outline: d.outline } = gateInView(s.gate[st.id], st, gateTf(s, st)));
   if (s.moved[st.id] || drag) d.sug = gateInView(s.sug[st.id], st, gateTf({ on: {} }, st)).outline;
   const k = kept(s, curStep);
@@ -113,8 +118,8 @@ function render() {
   const st = S.steps[curStep], s = S.samples[cur], k = kept(s, curStep), parent = curStep ? S.steps[curStep - 1].name : 'All events';
   const opts = (sel) => S.channels.map((c) => `<option value="${esc(c.name)}"${c.name === sel ? ' selected' : ''}>${esc(chanLabel(c.name))}</option>`).join('');
   $('gname').value = st.name;
-  $('gx').innerHTML = opts(st.x);
-  $('gy').innerHTML = opts(st.y);
+  $('gx').innerHTML = opts(inView().x);
+  $('gy').innerHTML = opts(inView().y);
   renderAxis();
   $('flip').hidden = st.kind !== 'gap' && st.kind !== 'live';
   $('title').textContent = `in ${shortOf(s)}`;
@@ -132,16 +137,23 @@ function render() {
       : st.kind === 'live' ? "The marmots put the gate's edge where the dim, living cells run out. This gate keeps the bright side."
       : "The marmots put the gate's edge in the gap between the two clouds of this sample.";
   }
+  for (const id of ['toAll', 'reset', 'flip']) $(id).disabled = !!peek;
+  if (peek) {
+    $('keptPct').textContent = num(k.before);
+    $('keptTxt').textContent = `cells from ${parent}`;
+    note.className = 'note ok peek';
+    note.innerHTML = `<span>Just looking. ${esc(st.name)} stays on ${esc(shortChan(st.x))} and ${esc(shortChan(st.y))}, unless you draw a gate here.</span><button data-peek="use">Use this pair</button><button data-peek="back">Back to my gate</button>`;
+  }
   drawBig();
   const scrolled = [$('minis').scrollTop, $('minis').scrollLeft];
   $('minis').innerHTML = S.samples.map((t, i) => {
     const q = kept(t, curStep);
-    return `<button class="mini${i === cur ? ' sel' : ''}" data-i="${i}" title="${esc(t.name)}" aria-pressed="${i === cur}"><canvas></canvas><span class="mh"><b>${esc(shorts[i])}</b>${t.moved[st.id] ? '<i class="dot mine" title="You changed it"></i>' : t.flag[st.id] ? '<i class="dot" title="Please look"></i>' : ''}<span>${pct(q.after, q.before)}</span></span></button>`;
+    return `<button class="mini${i === cur ? ' sel' : ''}" data-i="${i}" title="${esc(t.name)}" aria-pressed="${i === cur}"><canvas></canvas><span class="mh"><b>${esc(shorts[i])}</b>${t.moved[st.id] ? '<i class="dot mine" title="You changed it"></i>' : t.flag[st.id] ? '<i class="dot" title="Please look"></i>' : ''}<span>${peek ? '' : pct(q.after, q.before)}</span></span></button>`;
   }).join('');
   [$('minis').scrollTop, $('minis').scrollLeft] = scrolled;
   document.querySelectorAll('#minis canvas').forEach((cv, i) => {
     const d = plotData(i, false), t = S.samples[i];
-    ({ corners: d.poly, outline: d.outline } = gateInView(t.gate[st.id], st, gateTf(t, st)));
+    if (!peek) ({ corners: d.poly, outline: d.outline } = gateInView(t.gate[st.id], st, gateTf(t, st)));
     draw(cv, d);
   });
   if (dock) renderSpill();
@@ -265,7 +277,7 @@ function fitMatrix(m, f, t) {
 
 // The list beside a gate: what spills into its two channels, biggest first, each number there to be changed
 function renderSpill(again = false) {
-  const s = S.samples[cur], st = S.steps[curStep], m = matrixOf(s), why = compBlocks();
+  const s = S.samples[cur], st = inView(), m = matrixOf(s), why = compBlocks();
   renderModes(why);
   const key = [st.x, st.y, cur, S.comp.mode, S.comp.own ? 1 : 0].join('|');
   if (key === listed && !again) return;   // the rows keep their places while you work on them
@@ -288,7 +300,7 @@ function takeSpill(from, into, v) {
   if (!Number.isFinite(v)) return 'That is not a number, so the matrix is as it was.';
   try { editSpill(from, into, v / 100, S.samples[cur]); } catch (err) { return 'With that number the matrix can no longer be worked out, so it is as it was.'; }
   exported = null;
-  listed = [S.steps[curStep]?.x, S.steps[curStep]?.y, cur, 'own', 1].join('|');
+  listed = [inView()?.x, inView()?.y, cur, 'own', 1].join('|');
   return '';
 }
 
@@ -345,7 +357,7 @@ function openBox() { $('box').showModal(); renderComp(); }
 $('boxDone').addEventListener('click', () => $('box').close());
 $('box').addEventListener('close', safe(() => { listed = ''; render(); }, 'closing the matrix'));
 $('undock').addEventListener('click', safe(() => { dock = false; render(); }, 'closing the list'));
-$('spillAll').addEventListener('click', safe(() => { const m = matrixOf(S.samples[cur]), st = S.steps[curStep]; if (m && m.names.includes(st.x) && m.names.includes(st.y)) pair = { from: st.x, into: st.y }; openBox(); }, 'showing the matrix'));
+$('spillAll').addEventListener('click', safe(() => { const m = matrixOf(S.samples[cur]), st = inView(); if (m && m.names.includes(st.x) && m.names.includes(st.y)) pair = { from: st.x, into: st.y }; openBox(); }, 'showing the matrix'));
 $('dock').addEventListener('click', safe(() => { if (drawing) stopDrawing(); dock = !dock; listed = ''; render(); }, 'showing the spills'));
 
 // ---------------------------------------------------------------- the axes
@@ -355,7 +367,7 @@ const AXIS_HI = (a) => Math.log10(Math.max(a.max, a.auto.T || a.auto.max, 1000) 
 const AXIS_LO = (a) => Math.min(AXIS_HI(a) - 1, a.spec.type === 'logicle' ? 2 : AXIS_HI(a) - 4);
 
 function renderAxis() {
-  const st = S.steps[curStep], box = $('axbox');
+  const st = inView(), box = $('axbox');
   const can = (ch) => !!chan(ch) && chan(ch).kind !== 'mass';
   for (const b of document.querySelectorAll('.ax')) { b.hidden = !st || !can(st[b.dataset.ax]); b.setAttribute('aria-pressed', String(axis === b.dataset.ax)); b.classList.toggle('mine', !!st && !!S.axes[st[b.dataset.ax]]); }
   box.hidden = !axis || !st || !can(st[axis]);
@@ -376,7 +388,7 @@ function renderAxis() {
 }
 /** Change the open axis. A gate being drawn keeps its corners where they were put. */
 function turnAxis(to) {
-  const st = S.steps[curStep], ch = st[axis], k = axis === 'x' ? 0 : 1, was = tf(ch);
+  const st = inView(), ch = st[axis], k = axis === 'x' ? 0 : 1, was = tf(ch);
   setAxis(ch, to && { ...S.specs[ch], ...to });
   const pts = drawing && drawing.pts, now = tf(ch);
   if (pts) for (const p of pts) p[k] = p[k] <= 0 || p[k] >= 1 ? p[k] : c01(now.scale(was.inverse(p[k])));
@@ -387,7 +399,7 @@ for (const b of document.querySelectorAll('.ax')) b.addEventListener('click', sa
 $('axClose').addEventListener('click', safe(() => { axis = ''; renderAxis(); }, 'closing the axis'));
 $('axAuto').addEventListener('click', safe(() => turnAxis(null), 'fitting the axis'));
 $('axType').addEventListener('click', safe((e) => {
-  const b = e.target.closest('button'), a = b && axisOf(S.steps[curStep][axis]);
+  const b = e.target.closest('button'), a = b && axisOf(inView()[axis]);
   if (!b || b.dataset.type === a.spec.type) return;
   if (b.dataset.type === a.auto.type) return turnAxis(null);
   const top = a.spec.T || a.spec.max;
@@ -395,21 +407,21 @@ $('axType').addEventListener('click', safe((e) => {
 }, 'changing the axis'));
 /** A new top. The other end of a biexponential axis stays where it was, so only the top moves. */
 const topTo = (v) => {
-  const ch = S.steps[curStep][axis], sp = S.specs[ch];
+  const ch = inView()[axis], sp = S.specs[ch];
   return sp.type === 'logicle' ? { T: v, W: roomFor({ T: v, W: Math.min(sp.W, S.auto[ch].W || sp.W), A: sp.A }, tf(ch).inverse(0) * 0.98) } : { max: v };
 };
 let turning = 0;
 for (const [id, to] of [
-  ['axTop', (b) => { const a = axisOf(S.steps[curStep][axis]), lo = AXIS_LO(a); return topTo(+(10 ** (lo + b.valueAsNumber * (AXIS_HI(a) - lo))).toPrecision(3)); }],
+  ['axTop', (b) => { const a = axisOf(inView()[axis]), lo = AXIS_LO(a); return topTo(+(10 ** (lo + b.valueAsNumber * (AXIS_HI(a) - lo))).toPrecision(3)); }],
   ['axW', (b) => ({ W: b.valueAsNumber })], ['axA', (b) => ({ A: b.valueAsNumber })],
 ]) $(id).addEventListener('input', safe((e) => { if (!turning) turning = setTimeout(safe(() => { turning = 0; if (axis) turnAxis(to(e.target)); }, 'changing the axis'), 30); }, 'changing the axis'));
 $('axTopN').addEventListener('change', safe((e) => {
-  const v = e.target.valueAsNumber, sp = S.specs[S.steps[curStep][axis]];
+  const v = e.target.valueAsNumber, sp = S.specs[inView()[axis]];
   e.target.blur();
   if (v > 0 && (sp.type === 'logicle' || v > sp.min)) turnAxis(topTo(v)); else renderAxis();
 }, 'changing the axis'));
 $('axMinN').addEventListener('change', safe((e) => {
-  const v = e.target.valueAsNumber, sp = S.specs[S.steps[curStep][axis]];
+  const v = e.target.valueAsNumber, sp = S.specs[inView()[axis]];
   e.target.blur();
   if (v < sp.max) turnAxis({ min: v }); else renderAxis();
 }, 'changing the axis'));
@@ -423,15 +435,22 @@ $('helpBtn').addEventListener('click', () => { const h = $('help'); h.hidden = !
 $('steps').addEventListener('click', safe((e) => {
   const b = e.target.closest('button');
   if (!b) return;
+  peek = null;
   if (b.dataset.add) { exported = null; addGate(); curStep = S.steps.length - 1; view = 'gate'; }
   else { view = 'gate'; curStep = +b.dataset.i; }
   render();
 }, 'changing gate'));
-$('sumWarn').addEventListener('click', safe((e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.comp) return openBox(); view = 'gate'; curStep = +b.dataset.i; render(); window.scrollTo(0, 0); }, 'showing the gate'));
-$('review').addEventListener('click', safe(() => { view = 'summary'; render(); window.scrollTo(0, 0); }, 'showing the summary'));
+$('sumWarn').addEventListener('click', safe((e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.comp) return openBox(); peek = null; view = 'gate'; curStep = +b.dataset.i; render(); window.scrollTo(0, 0); }, 'showing the gate'));
+$('review').addEventListener('click', safe(() => { peek = null; view = 'summary'; render(); window.scrollTo(0, 0); }, 'showing the summary'));
 $('gname').addEventListener('change', safe((e) => { exported = null; S.steps[curStep].name = e.target.value.trim() || 'Gate'; render(); }, 'renaming the gate'));
 function repoint(axis, value) {
   const st = S.steps[curStep], other = axis === 'x' ? 'y' : 'x';
+  if (peek) {   // still only looking
+    if (peek[other] === value) peek[other] = peek[axis];
+    peek[axis] = value;
+    if (peek.x === st.x && peek.y === st.y) peek = null;
+    return render();
+  }
   exported = null;
   if (st[other] === value) st[other] = st[axis];   // the same channel twice makes no plot, so they swap
   st[axis] = value;
@@ -448,10 +467,43 @@ $('flip').addEventListener('click', safe(() => {
   redoGate(curStep);
   render();
 }, 'flipping the gate'));
-$('remove').addEventListener('click', safe(() => { exported = null; removeGate(curStep); curStep = Math.min(curStep, Math.max(0, S.steps.length - 1)); render(); }, 'removing the gate'));
+$('remove').addEventListener('click', safe(() => { peek = null; exported = null; removeGate(curStep); curStep = Math.min(curStep, Math.max(0, S.steps.length - 1)); render(); }, 'removing the gate'));
 $('minis').addEventListener('click', safe((e) => { const b = e.target.closest('.mini'); if (b) { cur = +b.dataset.i; render(); } }, 'choosing a sample'));
 $('reset').addEventListener('click', safe(() => { const s = S.samples[cur], id = S.steps[curStep].id; s.gate[id] = copyPoly(s.sug[id]); delete s.on[id]; changed([s]); }, "going back to the marmots' gate"));
 $('toAll').addEventListener('click', safe(() => { const id = S.steps[curStep].id, from = S.samples[cur], p = from.gate[id], on = from.on[id]; S.samples.forEach((s) => { s.gate[id] = copyPoly(p); if (on) s.on[id] = on; else delete s.on[id]; }); changed(S.samples); }, 'copying the gate'));
+
+// Flying through the markers: Cmd (or Ctrl) with J for the next and K for the one before, Shift for the other
+// axis. It only looks. The gate keeps its own channels until you draw on the pair in view, or say to use it.
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+const isMarker = (ch) => markers().some((c) => c.name === ch);
+let steps = 0, flying = 0;
+function fly(by, shift) {
+  const st = inView(), along = isMarker(st.x) || !isMarker(st.y) ? 'x' : 'y', ax = shift ? (along === 'x' ? 'y' : 'x') : along;
+  const list = markers().map((c) => c.name).filter((n) => n !== st[ax === 'x' ? 'y' : 'x']), at = list.indexOf(st[ax]);
+  if (!list.length) return;
+  const to = at < 0 ? (by > 0 ? by - 1 : list.length + by) : at + by;
+  const next = { x: st.x, y: st.y, [ax]: list[((to % list.length) + list.length) % list.length] }, own = S.steps[curStep];
+  peek = next.x === own.x && next.y === own.y ? null : next;
+  render();
+}
+window.addEventListener('keydown', safe((e) => {
+  const k = e.key.toLowerCase();
+  if (!(MAC ? e.metaKey : e.ctrlKey) || e.altKey || (k !== 'j' && k !== 'k')) return;
+  e.preventDefault();   // also while there is nothing to do, or the browser's own shortcut answers
+  if (!S.samples.length || !S.steps.length || view !== 'gate' || drawing || drag || $('box').open) return;
+  steps += k === 'j' ? 1 : -1;
+  const shift = e.shiftKey;
+  if (!flying) flying = setTimeout(safe(() => { const by = steps; steps = flying = 0; if (by && !drawing && view === 'gate') fly(by, shift); }, 'changing the marker'), 0);   // a held key skips ahead rather than queueing
+}, 'changing the marker'));
+$('flyHint').textContent = MAC ? '⌘J ⌘K' : 'Ctrl+J Ctrl+K';
+$('flyHelp').textContent = MAC ? '⌘J and ⌘K' : 'Ctrl+J and Ctrl+K';
+$('note').addEventListener('click', safe((e) => {
+  const b = e.target.closest('[data-peek]');
+  if (!b || !peek) return;
+  if (b.dataset.peek === 'use') { exported = null; Object.assign(S.steps[curStep], peek, { side: 'auto' }); redoGate(curStep); }
+  peek = null;
+  render();
+}, 'choosing the pair'));
 
 // ---------------------------------------------------------------- the mouse on the big plot
 // Drag a corner, or drag inside the gate to move all of it; double-click an edge to add a corner, a corner
@@ -459,7 +511,7 @@ $('toAll').addEventListener('click', safe(() => { const id = S.steps[curStep].id
 // (vertexFromScale, translateGeometry), so a corner pushed to the edge of the plot lands just beyond the axis.
 
 function geom() {
-  const st = S.steps[curStep], s = S.samples[cur], f = frame(big, true), tx = tf(st.x), ty = tf(st.y), [ox, oy] = gateTf(s, st);   // the axes in view, and the gate's own
+  const st = inView(), s = S.samples[cur], f = frame(big, true), tx = tf(st.x), ty = tf(st.y), [ox, oy] = gateTf(s, st);   // the axes in view, and the gate's own
   return { st, s, f, m: mapper(f), tx, ty, ox, oy, poly: s.gate[st.id] };
 }
 function at(e, g) {
@@ -476,6 +528,11 @@ function sketch(mouse) { drawing.mouse = mouse || null; drawBig(); }
 function finish() {
   const g = geom(), pts = drawing.pts.filter((p, i, a) => !i || Math.abs(p[0] - a[i - 1][0]) + Math.abs(p[1] - a[i - 1][1]) > 1e-9);
   stopDrawing();
+  if (pts.length >= 3 && peek) {   // drawn on the pair in view, so the gate moves there
+    Object.assign(S.steps[curStep], peek, { side: 'auto' });
+    peek = null;
+    redoGate(curStep);
+  }
   if (pts.length >= 3) { g.s.gate[g.st.id] = pts.map((p) => vertexFromScale(p, g.tx, g.ty)); drawnHere(g.s, g.st); changed([g.s]); } else render();
 }
 
@@ -500,6 +557,7 @@ window.addEventListener('keydown', safe((e) => {
   else if (drag) { S.samples[cur].gate[S.steps[curStep].id] = drag.was; drag = null; render(); }
   else if (drawing) { stopDrawing(); render(); }
   else if (axis) { axis = ''; renderAxis(); }
+  else if (peek) { peek = null; render(); }
 }, 'pressing Esc'));
 
 big.addEventListener('pointerdown', safe((e) => {
@@ -511,6 +569,7 @@ big.addEventListener('pointerdown', safe((e) => {
     drawing.pts.push([c01(p.sx), c01(p.sy)]);
     return sketch([p.px, p.py]);
   }
+  if (peek) return;
   const ps = polygonToScale(g.poly, g.ox, g.oy), c = nearCorner(gateInView(g.poly, g.st, [g.ox, g.oy]).corners, g.m, p.px, p.py);
   if (c >= 0) drag = { corner: c, moved: false };
   else if (pointInPolygon([p.gx, p.gy], ps)) {
@@ -525,6 +584,7 @@ big.addEventListener('pointermove', safe((e) => {
   if (!S.samples.length || !S.steps.length || view !== 'gate') return;
   const g = geom(), p = at(e, g);
   if (drawing) return sketch([p.px, p.py]);
+  if (peek) { big.style.cursor = 'default'; return; }
   if (!drag) {
     big.style.cursor = nearCorner(gateInView(g.poly, g.st, [g.ox, g.oy]).corners, g.m, p.px, p.py) >= 0 ? 'grab' : pointInPolygon([p.gx, p.gy], polygonToScale(g.poly, g.ox, g.oy)) ? 'move' : 'default';
     return;
@@ -553,6 +613,7 @@ big.addEventListener('pointercancel', drop);
 big.addEventListener('dblclick', safe((e) => {
   if (!S.samples.length || !S.steps.length || view !== 'gate') return;
   if (drawing) return finish();
+  if (peek) return;
   const g = geom(), p = at(e, g), ps = gateInView(g.poly, g.st, [g.ox, g.oy]).corners, c = nearCorner(ps, g.m, p.px, p.py);
   if (c >= 0) { if (g.poly.length <= 3) return; g.poly.splice(c, 1); }
   else {
@@ -651,6 +712,7 @@ async function loadFiles(files, state = null) {   // File objects, read one at a
     }
   }
   exported = null;
+  peek = null;
   clearPlotCache();
   if (state && S.samples.length) restoreState(state);
   startOrRefresh();
@@ -659,6 +721,7 @@ async function loadFiles(files, state = null) {   // File objects, read one at a
 }
 
 async function start() {
+  window.focus();   // so the shortcuts work before the first click
   if (bridge && bridge.files && bridge.files.length) return loadFiles(bridge.files, bridge.state);
   render();
 }
