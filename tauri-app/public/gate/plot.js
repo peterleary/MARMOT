@@ -134,6 +134,7 @@ function handle(x, m, p, fill) {
 /**
  * Draw one plot.
  * d: { big, key, sx, sy, idx, tx, ty, the cells (scale values, parent event numbers, Kestrel transforms)
+ *      spare,                                                a place on the gate's edge where a new corner is on offer
  *      third: { v, lo, hi },                                 a third marker for the colour: its scale values, and which are dimmest and brightest
  *      poly, sug, label,                                     the gate and the marmots' suggestion, corners as scale values
  *      outline,                                              the gate's edge, if it is not straight from corner to corner
@@ -195,9 +196,6 @@ export function draw(cv, d) {
   x.restore();
 
   if (d.big) {
-    x.strokeStyle = ink;
-    x.lineWidth = 1.5;
-    d.poly.forEach((p) => handle(x, m, p, '#fff'));
     if (d.label) {
       const xs = d.poly.map((p) => m.X(c01(p[0]))), ys = d.poly.map((p) => m.Y(c01(p[1])));
       const cx = xs.reduce((t, v) => t + v, 0) / xs.length;
@@ -212,6 +210,15 @@ export function draw(cv, d) {
       x.fill();
       x.fillStyle = '#fff';
       x.fillText(d.label, lx, ty);
+    }
+    // over the label, so it never hides a corner
+    x.strokeStyle = ink;
+    x.lineWidth = 1.5;
+    d.poly.forEach((p) => handle(x, m, p, '#fff'));
+    if (d.spare) {   // the corner you would get by dragging here
+      x.globalAlpha = 0.55;
+      handle(x, m, d.spare, css('--teal'));
+      x.globalAlpha = 1;
     }
   }
   x.textAlign = 'left';

@@ -11,6 +11,7 @@ const LIVE_COUNT_MAX = 200000;   // above this many cells the percentage waits f
 
 let curStep = 0, cur = 0, view = 'gate';
 let drag = null, drawing = null;   // drawing: the corners clicked so far for a gate drawn from scratch
+let spare = null;   // the place on the gate's edge the mouse is at, where a new corner is on offer
 let exported = null;
 let peek = null;   // { x, y }: another pair of channels on show, while the gate stays on its own
 const unread = new Set();   // names of files that could not be read, or cannot be gated here
@@ -69,6 +70,7 @@ function drawBig(livePct) {
   ({ corners: d.poly, outline: d.outline } = gateInView(s.gate[st.id], st, gateTf(s, st)));
   if (s.moved[st.id] || drag) d.sug = gateInView(s.sug[st.id], st, gateTf({ on: {} }, st)).outline;
   const k = kept(s, curStep);
+  if (!drag) d.spare = spare;
   d.label = `${st.name}  ${livePct === undefined ? pct(k.after, k.before) : livePct}`;
   draw(big, d);
 }
@@ -104,6 +106,7 @@ const shortOf = (s) => shorts[S.samples.indexOf(s)] || s.stem;
 function render() {
   if (drawing) stopDrawing();
   drag = null;
+  spare = null;
   noteChange((id) => { const s = S.samples.find((t) => t.id === id); return s ? shortOf(s) : ''; });
   if ($('box').open) return renderComp();   // the page underneath catches up when the matrix is closed
   settleComp();
@@ -599,7 +602,7 @@ window.addEventListener('keydown', safe((e) => {
 $('undoHelp').textContent = MAC ? '⌘Z' : 'Ctrl+Z';
 
 // ---------------------------------------------------------------- the mouse on the big plot
-// Drag a corner, or drag inside the gate to move all of it; double-click an edge to add a corner, a corner
+// Drag a corner, or drag inside the gate to move all of it; drag or double-click an edge to add a corner, double-click a corner
 // to remove it. All of it happens on the display scale and goes back to data units through Kestrel
 // (vertexFromScale, translateGeometry), so a corner pushed to the edge of the plot lands just beyond the axis.
 
@@ -617,6 +620,19 @@ function nearCorner(ps, m, px, py, reach = 14) {
   ps.forEach((p, i) => { const dd = Math.hypot(m.X(c01(p[0])) - px, m.Y(c01(p[1])) - py); if (dd < bd) { bd = dd; best = i; } });
   return best;
 }
+/** The edge the mouse is on: which one, and the nearest place on it. */
+function nearEdge(ps, m, px, py, reach) {
+  let best = null, bd = reach;
+  ps.forEach((a, i) => {
+    const b = ps[(i + 1) % ps.length], A = [m.X(a[0]), m.Y(a[1])], B = [m.X(b[0]), m.Y(b[1])], dd = distToSegment([px, py], A, B);
+    if (dd >= bd) return;
+    const dx = B[0] - A[0], dy = B[1] - A[1], t = c01(((px - A[0]) * dx + (py - A[1]) * dy) / (dx * dx + dy * dy || 1));
+    bd = dd;
+    best = { after: i, at: [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])] };
+  });
+  return best;
+}
+const EDGE_REACH = 7;
 function sketch(mouse) { drawing.mouse = mouse || null; drawBig(); }
 function finish() {
   const g = geom(), pts = drawing.pts.filter((p, i, a) => !i || Math.abs(p[0] - a[i - 1][0]) + Math.abs(p[1] - a[i - 1][1]) > 1e-9);
@@ -664,13 +680,18 @@ big.addEventListener('pointerdown', safe((e) => {
     return sketch([p.px, p.py]);
   }
   if (peek) return;
-  const ps = polygonToScale(g.poly, g.ox, g.oy), c = nearCorner(gateInView(g.poly, g.st, [g.ox, g.oy]).corners, g.m, p.px, p.py);
+  const ps = polygonToScale(g.poly, g.ox, g.oy), corners = gateInView(g.poly, g.st, [g.ox, g.oy]).corners, c = nearCorner(corners, g.m, p.px, p.py), edge = nearEdge(corners, g.m, p.px, p.py, EDGE_REACH), was = copyPoly(g.poly);
   if (c >= 0) drag = { corner: c, moved: false };
+  else if (edge) {   // a new corner, if it is dragged anywhere
+    g.poly.splice(edge.after + 1, 0, vertexFromScale([c01(p.gx), c01(p.gy)], g.ox, g.oy));
+    drag = { corner: edge.after + 1, fresh: true, moved: false };
+  }
   else if (pointInPolygon([p.gx, p.gy], ps)) {
     const xs = ps.map((q) => q[0]), ys = ps.map((q) => q[1]);
     drag = { from: [p.gx, p.gy], start: copyPoly(g.poly), box: [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], moved: false };
   } else return;
-  drag.was = copyPoly(g.poly);   // for Esc
+  drag.was = was;   // for Esc
+  spare = null;
   big.setPointerCapture(e.pointerId);
 }, 'picking up the gate'));
 
@@ -680,7 +701,10 @@ big.addEventListener('pointermove', safe((e) => {
   if (drawing) return sketch([p.px, p.py]);
   if (peek) { big.style.cursor = 'default'; return; }
   if (!drag) {
-    big.style.cursor = nearCorner(gateInView(g.poly, g.st, [g.ox, g.oy]).corners, g.m, p.px, p.py) >= 0 ? 'grab' : pointInPolygon([p.gx, p.gy], polygonToScale(g.poly, g.ox, g.oy)) ? 'move' : 'default';
+    const corners = gateInView(g.poly, g.st, [g.ox, g.oy]).corners, c = nearCorner(corners, g.m, p.px, p.py), edge = c < 0 && nearEdge(corners, g.m, p.px, p.py, EDGE_REACH), had = spare;
+    spare = edge ? edge.at : null;
+    if (had || spare) drawBig();
+    big.style.cursor = c >= 0 || edge ? 'grab' : pointInPolygon([p.gx, p.gy], polygonToScale(g.poly, g.ox, g.oy)) ? 'move' : 'default';
     return;
   }
   if (drag.corner !== undefined) g.poly[drag.corner] = vertexFromScale([c01(p.gx), c01(p.gy)], g.ox, g.oy);
@@ -700,9 +724,10 @@ big.addEventListener('pointermove', safe((e) => {
   } else drawBig('…');
 }, 'moving the gate'));
 
-const drop = safe(() => { if (!drag) return; const was = drag; drag = null; if (was.moved) changed([S.samples[cur]]); }, 'letting go of the gate');
+const drop = safe(() => { if (!drag) return; const was = drag; drag = null; if (was.moved) changed([S.samples[cur]]); else if (was.fresh) { S.samples[cur].gate[S.steps[curStep].id] = was.was; drawBig(); } }, 'letting go of the gate');
 big.addEventListener('pointerup', drop);
 big.addEventListener('pointercancel', drop);
+big.addEventListener('pointerleave', safe(() => { if (spare) { spare = null; drawBig(); } }, 'leaving the plot'));
 
 big.addEventListener('dblclick', safe((e) => {
   if (!S.samples.length || !S.steps.length || view !== 'gate') return;
@@ -711,14 +736,9 @@ big.addEventListener('dblclick', safe((e) => {
   const g = geom(), p = at(e, g), ps = gateInView(g.poly, g.st, [g.ox, g.oy]).corners, c = nearCorner(ps, g.m, p.px, p.py);
   if (c >= 0) { if (g.poly.length <= 3) return; g.poly.splice(c, 1); }
   else {
-    let best = -1, bd = 12;
-    ps.forEach((a, i) => {
-      const b = ps[(i + 1) % ps.length];
-      const dd = distToSegment([p.px, p.py], [g.m.X(a[0]), g.m.Y(a[1])], [g.m.X(b[0]), g.m.Y(b[1])]);
-      if (dd < bd) { bd = dd; best = i; }
-    });
-    if (best < 0) return;
-    g.poly.splice(best + 1, 0, [g.ox.inverse(c01(p.gx)), g.oy.inverse(c01(p.gy))]);
+    const edge = nearEdge(ps, g.m, p.px, p.py, 12);
+    if (!edge) return;
+    g.poly.splice(edge.after + 1, 0, [g.ox.inverse(c01(p.gx)), g.oy.inverse(c01(p.gy))]);
   }
   changed([g.s]);
 }, 'adding or removing a corner'));
@@ -732,6 +752,7 @@ window.addEventListener('resize', () => {
     // leaving the counts on the old gate, so the move is taken as finished here.
     const was = drag;
     drag = null;
+    if (was && was.fresh && !was.moved) S.samples[cur].gate[S.steps[curStep].id] = was.was;
     if (was && was.moved) changed([S.samples[cur]]); else render();
   }, 'redrawing'), 120);
 });
