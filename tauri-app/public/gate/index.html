@@ -19,6 +19,7 @@
     <div><b>What this is for</b><p>Unmixed FCS files that have not been gated yet. The marmots draw gates on every sample, on the plots you know from FlowJo. Start from the usual three or build your own cascade. Each gate works on what the one before it kept, so when you change a gate, everything after it follows.</p></div>
     <div><b>On the plot</b><p>Drag a corner to reshape the gate, or drag inside it to move it. Double-click an edge to add a corner, and a corner to remove it. "Draw my own gate" starts from an empty plot. Click to place each corner, then click the first one again to close it. Cells beyond the end of an axis are piled up on its edge, and a gate that reaches the edge takes them in.</p></div>
     <div><b>A guide only</b><p>The marmots can suggest a gate for single cells, for live cells, and wherever the cells fall into two clear clouds, and they flag anything they are unsure of. For any other pair of channels you draw the gate yourself. This is a beta and still being tested, so please look at every gate.</p></div>
+    <div><b>Compensation</b><p>Many instruments save their last touch-ups as a matrix beside the data, and leave it to the next program to apply them. The marmots show you that matrix, let you change it, and only apply it if you say so. The gated files then hold the compensated values.</p></div>
     <div><b>Your files</b><p>They are read here in your browser. Nothing is uploaded until you are back in MARMOT and press Upload all. Drop more FCS files anywhere on this page to add them.</p></div>
   </div>
   <div class="note warn" id="loadNotes" hidden></div>
@@ -46,12 +47,41 @@
         <button id="toAll" title="Use this sample's gate for every sample">Copy to every sample</button>
         <button id="reset">Back to the marmots' gate</button>
         <button id="flip" title="Keep the cells on the other side of the gate's edge">Keep the other side</button>
+        <button id="dock" aria-pressed="false" title="Change the compensation and watch this gate follow">Matrix alongside</button>
         <button id="remove" class="quiet">Remove this gate</button>
       </div>
       <label class="axis"><span>Up</span><select id="gy" aria-label="Channel up the side"></select></label>
       <canvas id="big"></canvas>
       <label class="axis x"><span>Across</span><select id="gx" aria-label="Channel across the bottom"></select></label>
       <div class="note" id="note"></div>
+    </section>
+  </div>
+
+  <div class="grid comp" id="comp" hidden>
+    <section class="card main">
+      <div class="head"><h2>Compensation</h2><div class="kept" id="cWhich"></div></div>
+      <div class="tools" id="cModes" role="group" aria-label="Which matrix to apply">
+        <button data-mode="off">Not applied</button>
+        <button data-mode="file">Each file's own matrix</button>
+        <button data-mode="own">My own matrix</button>
+        <button id="cReset" class="quiet">Throw my changes away</button>
+      </div>
+      <p class="caveat" id="cSay"></p>
+      <div class="mwrap"><table class="matrix" id="matrix"></table></div>
+      <p class="legend">Each row is a colour, each column the channel it spills into, in per cent. Click a square to look at that pair.</p>
+    </section>
+    <section class="card main">
+      <div class="pair">
+        <label>Spill from <select id="cFrom"></select></label>
+        <label>into <select id="cInto"></select></label>
+        <label>is <input id="cVal" type="number" step="0.1" aria-label="Spill in per cent"> %</label>
+        <label class="who">in <select id="cWho" aria-label="Sample"></select></label>
+      </div>
+      <div class="ab">
+        <figure id="cWas"><figcaption>As stored in the file</figcaption><canvas id="cBefore"></canvas></figure>
+        <figure><figcaption id="cAfterCap">Compensated</figcaption><canvas id="cAfter"></canvas></figure>
+      </div>
+      <div class="note ok" id="cNote"></div>
     </section>
   </div>
 

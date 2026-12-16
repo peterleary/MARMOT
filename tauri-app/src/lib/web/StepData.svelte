@@ -278,7 +278,7 @@
     {#if $gateRecord}
       <div class="item">
         <b>Gates</b>
-        <span>{$gateRecord.gates.join(", ")}. {$gateRecord.kept.toLocaleString("en-GB")} of {$gateRecord.of.toLocaleString("en-GB")} cells kept, in {$gateRecord.files} {$gateRecord.files === 1 ? "file" : "files"}.{$gateRecord.skipped.length ? ` No cells were left in ${$gateRecord.skipped.join(", ")}, so ${$gateRecord.skipped.length === 1 ? "it was" : "they were"} left out.` : ""} Keep the record of your gates with your results.</span>
+        <span>{$gateRecord.gates.join(", ")}. {$gateRecord.kept.toLocaleString("en-GB")} of {$gateRecord.of.toLocaleString("en-GB")} cells kept, in {$gateRecord.files} {$gateRecord.files === 1 ? "file" : "files"}.{$gateRecord.skipped.length ? ` No cells were left in ${$gateRecord.skipped.join(", ")}, so ${$gateRecord.skipped.length === 1 ? "it was" : "they were"} left out.` : ""}{$gateRecord.compensation ? ` Compensated. ${$gateRecord.compensation}.` : ""} Keep the record of your gates with your results.</span>
         <span class="btns">
           <button type="button" class="btn sm" disabled={!regatable} onclick={openGate}>Change the gates</button>
           <button type="button" class="btn sm" onclick={() => saveText("gates.json", $gateRecord.json)}>{isLocal ? "Save the gates" : "Download the gates"}</button>

@@ -172,7 +172,7 @@ export function addPending(files) {
 // `originals` and `state` are the ungated files and the gates as they were
 // left, so that Gate first can be opened again and the gates changed (until
 // the page is reloaded, as a browser cannot keep hold of files longer).
-export const gateRecord = writable(null);   // { gates, files, kept, of, skipped, failed, names, from, json, xml, originals, state } or null
+export const gateRecord = writable(null);   // { gates, files, kept, of, skipped, failed, names, from, json, xml, compensation, originals, state } or null
 export async function applyGated(result) {
   const before = get(gateRecord);
   const names = result.files.map((f) => f.name);
@@ -191,7 +191,7 @@ export async function applyGated(result) {
     gates: result.gates, files: made.length, skipped: result.skipped, failed: result.failed || [],
     names, from: Object.fromEntries(result.files.map((f) => [f.name, f.from])),
     kept: result.files.reduce((n, f) => n + f.events, 0), of: result.files.reduce((n, f) => n + f.of, 0),
-    json: result.gatesJson, xml: result.gatesXml, originals, state: result.state,
+    json: result.gatesJson, xml: result.gatesXml, compensation: result.compensation || "", originals, state: result.state,
   });
 }
 export function removePending(name) { pending.update((l) => l.filter((f) => f.name !== name)); }

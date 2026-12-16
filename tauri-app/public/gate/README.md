@@ -8,6 +8,7 @@ this folder as it is.
 - `index.html`, `app.css`, `app.js`: the screen.
 - `cyto.js`: files, scales, the cascade of gates, suggestions, putting the
   gated files together. The only place the gating engine is driven.
+- `compensate.js`: which matrices can be used, and the sums.
 - `bytecopy.js`: writes each gated file by copying the kept events' bytes
   out of the original file, and checks it. No screen code, so it also runs
   in Node.
@@ -19,7 +20,7 @@ this folder as it is.
   at commit 05f0c7b, **unchanged**. Do not edit it; to update, replace the
   folder with a newer commit and re-run the checks below.
 
-The hand-over: the web app sets `window.marmotGate = { files, done, cancel }`
+The hand-over: the web app sets `window.marmotGate = { files, state, done, cancel }`
 before the frame loads. `files` are the waiting File objects; `done` gets the
 gated files (bytes), the gate names, `gates.json` and `gates.xml`, and the
 names of files that were not gated (`failed`). Nothing is
@@ -70,7 +71,23 @@ Rules it keeps:
 - A gate the marmots cannot suggest keeps every cell until the user draws it.
 - Events beyond the end of an axis count as sitting on its edge (Kestrel's
   rule; agreed 2026-11-27).
-- `$SPILLOVER` is carried over untouched and never applied.
+- Compensation is off until the user switches it on. Off, `$SPILLOVER` is
+  carried over untouched and the rows are copied byte for byte.
+- On, the stored values are multiplied by the inverse of the spillover matrix
+  (inverted by Kestrel, multiplied in double precision) and the gated file
+  holds the result, in the matrix's channels only. The same numbers are drawn,
+  gated and written. The check works them out again from the original's bytes
+  and wants an exact match, and every other channel byte-identical. The
+  matrix keywords are left out and the matrix goes in `MARMOT_COMPENSATION`,
+  so that no program applies it a second time.
+- It is refused, with the reason, for files already compensated (channels
+  marked `Comp-` or `FJComp-`, or `MARMOT_COMPENSATION`), for channels that are
+  not 32-bit decimals, and for channels with different gains. A file's own
+  matrix is refused if it names channels the file lacks, if its diagonal is
+  not 1, or if it is a BD spectral unmixing matrix. All files get it or none.
+- SpectroFlo saves its last touch-ups in `$SPILLOVER` without applying them to
+  the values (seen in the Zenodo files below, 2026-12-16: colours with a
+  negative entry dip below zero as stored, and level out once compensated).
 
 Checked by running, 2026-11-27, on public unmixed Aurora files (Zenodo
 17568671): four files, 2.3 million events, gated and uploaded through the web
@@ -89,3 +106,7 @@ event was kept. The check passed, a separate row-by-row comparison found no
 difference, and flowCore 2.24.0 read the gated file with the same values as
 the matching rows of the original. The page itself, with its buttons and
 the hand-over, was not run in a browser after this change.
+
+Compensation was checked by running, 2026-12-16, on two of the Zenodo files,
+each with its own matrix. All 216,786 gated events agree with flowCore's
+`compensate()` to the precision of a 32-bit decimal.

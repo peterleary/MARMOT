@@ -997,12 +997,12 @@ fn check_fcs_content(metadata: &MetadataFile, fcs_dir: &Path) -> Vec<CheckResult
     // marker, and MARMOT would analyse them together without a word.
     let mut by_mark: HashMap<&'static str, Vec<String>> = HashMap::new();
     for p in &parsed {
-        by_mark.entry(comp_kind(&p.summary.markers)).or_default().push(p.name.clone());
+        by_mark.entry(if p.summary.gate_compensated { "compensation applied in Gate first" } else { comp_kind(&p.summary.markers) }).or_default().push(p.name.clone());
     }
     if by_mark.len() <= 1 {
         let what = by_mark.keys().next().copied().unwrap_or("no compensation mark");
         out.push(CheckResult::pass("comp_consistent", "Files are compensated the same way", 3,
-            if what == "no compensation mark" { "No file carries FlowJo's compensation mark".to_string() }
+            if what == "no compensation mark" { "No file is marked as compensated".to_string() }
             else { format!("All {} file(s) have {}", parsed.len(), what) }));
     } else {
         let mut kinds: Vec<(&&'static str, &Vec<String>)> = by_mark.iter().collect();
@@ -1013,7 +1013,7 @@ fn check_fcs_content(metadata: &MetadataFile, fcs_dir: &Path) -> Vec<CheckResult
             for f in files.iter() { details.push(format!("  {}", f)); }
         }
         out.push(CheckResult::warn("comp_consistent", "Files are compensated the same way", 3,
-            "Some files were exported with compensation applied and some were not. The same marker then holds differently treated values from file to file, which can look like a difference between samples. Export every file the same way.",
+            "Some files had compensation applied and some did not, or not in the same way. The same marker then holds differently treated values from file to file, which can look like a difference between samples. Treat every file the same way.",
             details));
     }
 

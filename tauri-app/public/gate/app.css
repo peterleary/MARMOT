@@ -54,7 +54,9 @@ h2 { margin: 0; font-size: 18px; color: var(--brown); }
 .steps .add { border-style: dashed; background: transparent; }
 
 /* the samples on the left, the plot in the rest of the window */
-.grid { display: grid; grid-template-columns: 312px minmax(0, 1fr); gap: 14px; height: calc(100vh - 188px); min-height: 520px; }
+.grid { display: grid; grid-template-columns: 312px minmax(0, 1fr); gap: 14px; flex: 1 1 0; min-height: 520px; }
+/* with a plot on show the page is exactly as tall as the window */
+body:has(.grid:not([hidden])) .frame { display: flex; flex-direction: column; height: 100vh; padding-bottom: 10px; }
 .side { display: flex; flex-direction: column; padding: 10px; min-height: 0; }
 .minis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; overflow-y: auto; align-content: start; flex: 1; min-height: 0; }
 .mini { position: relative; padding: 6px; border-radius: 8px; text-align: left; display: flex; flex-direction: column; gap: 4px; border-color: var(--line); min-width: 0; }
@@ -94,8 +96,62 @@ canvas { display: block; width: 100%; background: #fff; touch-action: none; }
 .main .note { margin-top: 10px; padding: 6px 12px; }
 .main .note.ok { background: transparent; border-color: transparent; color: var(--muted); padding: 0 2px; }
 button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+.steps .dot { margin-left: 7px; vertical-align: 1px; }
+
+/* compensation: the matrix on the left, the chosen pair before and after on the right */
+.comp { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+.comp .tools { margin: 10px 0 0; }
+.comp .caveat { margin: 8px 0 10px; }
+.mwrap { flex: 1 1 0; min-height: 200px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.matrix { width: auto; border-collapse: separate; border-spacing: 0; font-size: 11px; }
+.matrix th, .matrix td { border: 0; border-right: 1px solid var(--soft); border-bottom: 1px solid var(--soft); padding: 0 3px; height: 22px; white-space: nowrap; }
+.matrix th { position: sticky; background: var(--card); z-index: 1; color: var(--muted); font-size: 11px; }
+.matrix thead th { top: 0; height: 96px; vertical-align: bottom; padding: 4px 0; }
+.matrix thead th span { writing-mode: vertical-rl; transform: rotate(180deg); display: inline-block; max-height: 88px; overflow: hidden; text-overflow: ellipsis; }
+.matrix tbody th { left: 0; max-width: 110px; overflow: hidden; text-overflow: ellipsis; padding: 0 8px; }
+.matrix thead th:first-child { left: 0; z-index: 2; }
+.matrix td { min-width: 34px; text-align: center; cursor: pointer; }
+.matrix td:hover { box-shadow: inset 0 0 0 1px var(--teal); }
+.matrix td.me { background: var(--soft); cursor: default; box-shadow: none; }
+.matrix td.sel { box-shadow: inset 0 0 0 2px var(--teal-dk); font-weight: 600; }
+.matrix th.on { color: var(--teal-dk); background: var(--teal-bg); }
+.pair { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; color: var(--muted); }
+.pair select { max-width: 150px; font-size: 13px; font-weight: 600; color: var(--brown); }
+.pair input { font: inherit; width: 78px; padding: 5px 6px; border: 1px solid var(--line2); border-radius: 6px; font-weight: 600; color: var(--ink); }
+.ab { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.ab figure { margin: 0; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.ab figcaption { font-size: 12px; font-weight: 600; color: var(--brown); }
+.ab canvas { flex: 1 1 0; height: 0; min-height: 120px; }
+/* no matrix to show */
+.bare .legend { display: none; }
+.comp.bare:not(.docked) { display: block; flex: none; min-height: 0; }
+.docked.bare .caveat { display: block; }
+.docked.bare .card { flex: none; }
+
+/* the same page as a panel beside the gate */
+.grid.beside { grid-template-columns: 168px minmax(0, 1fr) 390px; }
+.grid.beside .minis { grid-template-columns: minmax(0, 1fr); }
+.comp.docked { display: flex; flex-direction: column; min-height: 0; gap: 10px; }
+.docked .card { padding: 10px 12px; flex: 1 1 0; }
+.docked .card:last-child { flex: none; }
+.docked .tools button { padding: 4px 7px; font-size: 12px; }
+.docked .tools { gap: 4px; }
+.docked h2 { font-size: 15px; }
+.docked .caveat, .docked .legend, .docked #cNote, .docked #cWas, .docked .who { display: none; }
+.docked .mwrap { margin-top: 8px; }
+.docked .pair { gap: 4px 6px; }
+.docked .pair { flex-wrap: nowrap; font-size: 12px; }
+.docked .pair select { width: 84px; font-size: 12px; }
+.docked .pair input { width: 66px; }
+.docked .ab { margin-top: 6px; flex: none; height: 190px; }
+.docked.same .ab { display: none; }
 @media (max-width: 860px) {
-  .grid { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .grid.beside { grid-template-columns: minmax(0, 1fr); }
+  .comp { grid-template-columns: minmax(0, 1fr); }
+  .mwrap { flex: none; max-height: 420px; }
+  .ab canvas { flex: none; height: 240px; }
+  .grid { grid-template-columns: minmax(0, 1fr); flex: none; }
+  body:has(.grid:not([hidden])) .frame { height: auto; }
   .minis { display: flex; overflow-x: auto; }
   .mini { flex: 0 0 132px; }
   #big { flex: none; height: 380px; }
