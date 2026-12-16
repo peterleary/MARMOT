@@ -522,7 +522,47 @@ $('flip').addEventListener('click', safe(() => {
   redoGate(curStep);
   render();
 }, 'flipping the gate'));
-$('remove').addEventListener('click', safe(() => { peek = null; exported = null; removeGate(curStep); curStep = Math.min(curStep, Math.max(0, S.steps.length - 1)); render(); }, 'removing the gate'));
+function dropGate(i) {
+  peek = null;
+  exported = null;
+  removeGate(i);
+  if (i < curStep) curStep--;
+  curStep = Math.min(curStep, Math.max(0, S.steps.length - 1));
+  render();
+}
+$('remove').addEventListener('click', safe(() => dropGate(curStep), 'removing the gate'));
+
+// Right-click: a small menu for a gate, on its button at the top or on the plot
+let onMenu = [];
+function showMenu(e, items) {   // items: [words, what to do]
+  onMenu = items;
+  const box = $('menu');
+  box.innerHTML = items.map(([t], i) => `<button data-i="${i}" role="menuitem">${esc(t)}</button>`).join('');
+  box.hidden = !items.length;
+  box.style.left = `${Math.max(4, Math.min(e.clientX, window.innerWidth - box.offsetWidth - 8))}px`;
+  box.style.top = `${Math.max(4, Math.min(e.clientY, window.innerHeight - box.offsetHeight - 8))}px`;
+}
+const hideMenu = () => { $('menu').hidden = true; };
+$('menu').addEventListener('click', safe((e) => { const b = e.target.closest('button'); if (!b) return; hideMenu(); onMenu[+b.dataset.i][1](); }, 'using the menu'));
+$('menu').addEventListener('contextmenu', (e) => e.preventDefault());
+window.addEventListener('pointerdown', (e) => { if (!e.target.closest('#menu')) hideMenu(); }, true);
+window.addEventListener('resize', hideMenu);
+window.addEventListener('blur', hideMenu);
+$('steps').addEventListener('contextmenu', safe((e) => {
+  const b = e.target.closest('button[data-i]');
+  if (!b) return;
+  e.preventDefault();
+  const i = +b.dataset.i;
+  showMenu(e, [[`Remove ${S.steps[i].name}`, () => dropGate(i)]]);
+}, 'opening the menu'));
+big.addEventListener('contextmenu', safe((e) => {
+  e.preventDefault();
+  if (!S.samples.length || !S.steps.length || view !== 'gate' || drawing || drag || peek) return;
+  const g = geom(), p = at(e, g), c = nearCorner(gateInView(g.poly, g.st, [g.ox, g.oy]).corners, g.m, p.px, p.py);
+  if (c < 0 && !pointInPolygon([p.gx, p.gy], polygonToScale(g.poly, g.ox, g.oy))) return;
+  const i = curStep;
+  showMenu(e, [...(c >= 0 && g.poly.length > 3 ? [['Remove this corner', () => { g.poly.splice(c, 1); changed([g.s]); }]] : []), [`Remove ${g.st.name}`, () => dropGate(i)]]);
+}, 'opening the menu'));
 $('minis').addEventListener('click', safe((e) => { const b = e.target.closest('.mini'); if (b) { cur = +b.dataset.i; render(); } }, 'choosing a sample'));
 $('reset').addEventListener('click', safe(() => {
   const id = S.steps[curStep].id, list = S.everyone ? S.samples : [S.samples[cur]];   // each its own suggestion
@@ -663,6 +703,7 @@ window.addEventListener('keydown', safe((e) => {
   if (e.key !== 'Escape') return;
   e.preventDefault();
   if ($('box').open) $('box').close();
+  else if (!$('menu').hidden) hideMenu();
   else if (!$('undoList').hidden) showUndo(false);
   else if (drag) { S.samples[cur].gate[S.steps[curStep].id] = drag.was; drag = null; render(); }
   else if (drawing) { stopDrawing(); render(); }
@@ -671,6 +712,7 @@ window.addEventListener('keydown', safe((e) => {
 }, 'pressing Esc'));
 
 big.addEventListener('pointerdown', safe((e) => {
+  if (e.button || (MAC && e.ctrlKey)) return;   // a right-click opens the menu
   if (!S.samples.length || !S.steps.length || view !== 'gate') return;
   const g = geom(), p = at(e, g);
   if (drawing) {

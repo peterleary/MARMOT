@@ -35,7 +35,7 @@ function between(a, b, nameOf) {
   const had = new Map(a.steps.map((t) => [t.id, t])), has = new Map(b.steps.map((t) => [t.id, t]));
   const added = b.steps.find((t) => !had.has(t.id)), gone = a.steps.find((t) => !has.has(t.id));
   if (added) return { says: `Added ${added.name}`, gate: added.id };
-  if (gone) return { says: `Removed ${gone.name}` };
+  if (gone) return { says: `Removed ${gone.name}`, gate: gone.id };   // so undoing it shows the gate that came back
   for (const t of b.steps) {
     const o = had.get(t.id);
     if (o.x !== t.x || o.y !== t.y) return { says: `Moved ${t.name} to ${short(t.x)} and ${short(t.y)}`, gate: t.id };
