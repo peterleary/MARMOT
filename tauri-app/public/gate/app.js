@@ -431,19 +431,34 @@ function renderAxis() {
   $('axMinRow').hidden = log;
   if (log) { put('axW', a.spec.W); put('axA', a.spec.A); } else put('axMinN', +a.spec.min.toPrecision(4));
   $('axAuto').disabled = !a.own;
+  const alike = likeThis(), what = a.kind === 'scatter' ? 'scatter channel' : 'marker', key = tf(st[axis]).key;
+  $('axAll').parentElement.hidden = alike.length < 2 || (a.kind !== 'fluor' && a.kind !== 'scatter');
+  $('axAll').textContent = `Apply to every ${what}`;
+  $('axAll').disabled = alike.every((c) => tf(c).key === key);
+  $('axAutoAll').textContent = `Fit every ${what} to its cells`;
+  $('axAutoAll').hidden = !alike.some((c) => S.axes[c]);
   $('axSay').textContent = 'For every sample. This changes the view, not the cells or the gates. Cells beyond the end sit on the edge.';
 }
 /** Change the open axis. A gate being drawn keeps its corners where they were put. */
 function turnAxis(to) {
-  const st = inView(), ch = st[axis], k = axis === 'x' ? 0 : 1, was = tf(ch);
-  setAxis(ch, to && { ...S.specs[ch], ...to });
-  const pts = drawing && drawing.pts, now = tf(ch);
-  if (pts) for (const p of pts) p[k] = p[k] <= 0 || p[k] >= 1 ? p[k] : c01(now.scale(was.inverse(p[k])));
+  const ch = inView()[axis];
+  turnAxes([ch], to && { ...S.specs[ch], ...to });
+}
+/** The same for a list of channels, all to one spec (null: each back to its own cells). */
+function turnAxes(list, spec) {
+  const st = inView(), was = [tf(st.x), tf(st.y)], pts = drawing && drawing.pts;
+  for (const ch of list) setAxis(ch, spec);
+  const now = [tf(st.x), tf(st.y)];
+  if (pts) for (const p of pts) for (const k of [0, 1]) if (now[k].key !== was[k].key && p[k] > 0 && p[k] < 1) p[k] = c01(now[k].scale(was[k].inverse(p[k])));
   render();
   if (pts) startDrawing(pts);
 }
+/** The channels that can share the open axis: every colour, or every scatter channel. */
+const likeThis = () => { const kind = chan(inView()[axis]).kind; return S.channels.filter((c) => c.kind === kind).map((c) => c.name); };
 for (const b of document.querySelectorAll('.ax')) b.addEventListener('click', safe((e) => { e.preventDefault(); axis = axis === b.dataset.ax ? '' : b.dataset.ax; renderAxis(); }, 'opening the axis'));
 $('axClose').addEventListener('click', safe(() => { axis = ''; renderAxis(); }, 'closing the axis'));
+$('axAll').addEventListener('click', safe(() => turnAxes(likeThis(), { ...S.specs[inView()[axis]] }), 'changing every axis'));
+$('axAutoAll').addEventListener('click', safe(() => turnAxes(likeThis(), null), 'fitting every axis'));
 $('axAuto').addEventListener('click', safe(() => turnAxis(null), 'fitting the axis'));
 $('axType').addEventListener('click', safe((e) => {
   const b = e.target.closest('button'), a = b && axisOf(inView()[axis]);
