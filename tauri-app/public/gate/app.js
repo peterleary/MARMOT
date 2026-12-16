@@ -491,7 +491,16 @@ function startDrawing(pts) {
   sketch();
 }
 $('drawNew').addEventListener('click', safe(() => { if (drawing) { stopDrawing(); render(); } else startDrawing([]); }, 'starting to draw'));
-window.addEventListener('keydown', safe((e) => { if (e.key === 'Escape' && drawing) { stopDrawing(); render(); } }, 'cancelling the drawing'));
+// Esc undoes or closes the nearest thing. It is always taken here: an Esc the page leaves alone goes on to the
+// Mac app's window, which then leaves full screen.
+window.addEventListener('keydown', safe((e) => {
+  if (e.key !== 'Escape') return;
+  e.preventDefault();
+  if ($('box').open) $('box').close();
+  else if (drag) { S.samples[cur].gate[S.steps[curStep].id] = drag.was; drag = null; render(); }
+  else if (drawing) { stopDrawing(); render(); }
+  else if (axis) { axis = ''; renderAxis(); }
+}, 'pressing Esc'));
 
 big.addEventListener('pointerdown', safe((e) => {
   if (!S.samples.length || !S.steps.length || view !== 'gate') return;
@@ -508,6 +517,7 @@ big.addEventListener('pointerdown', safe((e) => {
     const xs = ps.map((q) => q[0]), ys = ps.map((q) => q[1]);
     drag = { from: [p.gx, p.gy], start: copyPoly(g.poly), box: [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], moved: false };
   } else return;
+  drag.was = copyPoly(g.poly);   // for Esc
   big.setPointerCapture(e.pointerId);
 }, 'picking up the gate'));
 
