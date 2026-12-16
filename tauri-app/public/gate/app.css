@@ -196,3 +196,8 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 #flyHint { font: inherit; font-size: 12px; color: var(--faint); margin-left: 4px; }
 .note.peek { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .note.peek span { margin-right: auto; }
+
+/* a switch that stays on */
+.tick { display: inline-block; box-sizing: border-box; width: 14px; height: 14px; margin-right: 7px; vertical-align: -2px; border: 1.5px solid var(--faint); border-radius: 3px; font: 700 11px/11px system-ui, sans-serif; text-align: center; color: #fff; }
+[aria-pressed="true"] > .tick { border-color: var(--teal); background: var(--teal); }
+[aria-pressed="true"] > .tick::before { content: "✓"; }

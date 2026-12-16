@@ -27,6 +27,7 @@ export const S = {
   notes: [],       // things the user should know about the files
   setupNotes: [],  // things the user should know about the default gates
   comp: { mode: 'off', own: null, ver: 0, stale: false },   // 'off', 'file' (each file's own matrix) or 'own' (one matrix for all)
+  everyone: false, // whether a gate changed in one sample changes in all of them
   nextId: 1,
   started: false,
 };
@@ -630,9 +631,25 @@ export function setup(from) {
   for (const s of S.samples) { s.pops.length = S.steps.length; s.popVer.length = S.steps.length; }
 }
 
-function samePoly(a, b) {
+export function samePoly(a, b) {
   if (!a || !b || a.length !== b.length) return false;
   return a.every((p, i) => Math.abs(p[0] - b[i][0]) <= 1e-9 * Math.max(1, Math.abs(b[i][0])) && Math.abs(p[1] - b[i][1]) <= 1e-9 * Math.max(1, Math.abs(b[i][1])));
+}
+
+/** Give one sample's gate to others. Call commitGate after it. */
+export function shareGate(i, from, to) {
+  const id = S.steps[i].id, on = scalesOf(from, S.steps[i]);
+  for (const s of to) if (s !== from) { s.gate[id] = copyPoly(from.gate[id]); s.on[id] = on; }
+}
+/** Files added while gates are shared get the gates that all the others, `before`, have in common. */
+export function shareWithNew(before) {
+  const added = S.samples.filter((s) => !before.includes(s));
+  if (!S.everyone || !before.length || !added.length) return;
+  S.steps.forEach((st, i) => {
+    if (!before.every((s) => s.moved[st.id] && samePoly(s.gate[st.id], before[0].gate[st.id]))) return;
+    shareGate(i, before[0], added);
+    commitGate(i, added);
+  });
 }
 
 /** A gate was edited for these samples: note whether it still is the suggestion, recount, and let the later gates follow. */
@@ -681,7 +698,7 @@ export function saveState() {
   return JSON.stringify({
     steps: S.steps.map(({ id, name, x, y, side }) => ({ id, name, x, y, side })), nextId: S.nextId,
     samples: S.samples.map((s) => ({ name: s.name, gate: s.gate, moved: s.moved, on: s.on })),
-    comp: { mode: S.comp.mode, own: S.comp.own }, axes: S.axes,
+    comp: { mode: S.comp.mode, own: S.comp.own }, axes: S.axes, everyone: S.everyone,
   });
 }
 
@@ -695,6 +712,7 @@ export function restoreState(text) {
   S.nextId = st.nextId;
   if (st.comp) { S.comp.mode = st.comp.mode; S.comp.own = st.comp.own; S.comp.ver++; }
   S.axes = st.axes || {};
+  S.everyone = !!st.everyone;
   S.started = true;
   for (const was of st.samples) {
     const s = S.samples.find((t) => t.name === was.name);

@@ -3,7 +3,7 @@
 
 import { polygonToScale } from './vendor/kestrel/src/core/gates.js';
 import { vertexFromScale, translateGeometry, pointInPolygon, distToSegment } from './vendor/kestrel/src/core/gate-geometry.js';
-import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport, saveState, restoreState, matrixOf, compBlocks, matricesDiffer, compWaiting, compInWords, setCompMode, editSpill, resetOwn, settleComp, pairView, madeOf, chan, setAxis, axisOf, roomFor, gateTf, drawnHere, gateInView, markers } from './cyto.js';
+import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport, saveState, restoreState, matrixOf, compBlocks, matricesDiffer, compWaiting, compInWords, setCompMode, editSpill, resetOwn, settleComp, pairView, madeOf, chan, setAxis, axisOf, roomFor, gateTf, drawnHere, gateInView, shareGate, shareWithNew, samePoly, markers } from './cyto.js';
 import { draw, frame, mapper, clearPlotCache } from './plot.js';
 
 const LIVE_COUNT_MAX = 200000;   // above this many cells the percentage waits for you to let go of the mouse
@@ -137,7 +137,13 @@ function render() {
       : st.kind === 'live' ? "The marmots put the gate's edge where the dim, living cells run out. This gate keeps the bright side."
       : "The marmots put the gate's edge in the gap between the two clouds of this sample.";
   }
-  for (const id of ['toAll', 'reset', 'flip']) $(id).disabled = !!peek;
+  $('toAll').setAttribute('aria-pressed', String(S.everyone));
+  const apart = S.everyone && !peek ? S.samples.filter((t) => t !== s && t.moved[st.id] && !samePoly(t.gate[st.id], s.gate[st.id])) : [];
+  if (apart.length) {
+    note.className = 'note warn';
+    note.textContent = `${apart.length === 1 ? `${shortOf(apart[0])} has` : `${apart.length} other samples have`} a gate of ${apart.length === 1 ? 'its' : 'their'} own here. With "Apply to every sample" on, your next change replaces ${apart.length === 1 ? 'it' : 'them'}.`;
+  }
+  for (const id of ['reset', 'flip']) $(id).disabled = !!peek;
   if (peek) {
     $('keptPct').textContent = num(k.before);
     $('keptTxt').textContent = `cells from ${parent}`;
@@ -426,7 +432,13 @@ $('axMinN').addEventListener('change', safe((e) => {
   if (v < sp.max) turnAxis({ min: v }); else renderAxis();
 }, 'changing the axis'));
 
-function changed(list) { exported = null; commitGate(curStep, list); render(); }
+/** A sample's gate was changed by hand, so in every sample if that is switched on. */
+function changed([s]) {
+  exported = null;
+  if (S.everyone) shareGate(curStep, s, S.samples);
+  commitGate(curStep, S.everyone ? S.samples : [s]);
+  render();
+}
 
 // ---------------------------------------------------------------- buttons and pickers
 
@@ -469,8 +481,19 @@ $('flip').addEventListener('click', safe(() => {
 }, 'flipping the gate'));
 $('remove').addEventListener('click', safe(() => { peek = null; exported = null; removeGate(curStep); curStep = Math.min(curStep, Math.max(0, S.steps.length - 1)); render(); }, 'removing the gate'));
 $('minis').addEventListener('click', safe((e) => { const b = e.target.closest('.mini'); if (b) { cur = +b.dataset.i; render(); } }, 'choosing a sample'));
-$('reset').addEventListener('click', safe(() => { const s = S.samples[cur], id = S.steps[curStep].id; s.gate[id] = copyPoly(s.sug[id]); delete s.on[id]; changed([s]); }, "going back to the marmots' gate"));
-$('toAll').addEventListener('click', safe(() => { const id = S.steps[curStep].id, from = S.samples[cur], p = from.gate[id], on = from.on[id]; S.samples.forEach((s) => { s.gate[id] = copyPoly(p); if (on) s.on[id] = on; else delete s.on[id]; }); changed(S.samples); }, 'copying the gate'));
+$('reset').addEventListener('click', safe(() => {
+  const id = S.steps[curStep].id, list = S.everyone ? S.samples : [S.samples[cur]];   // each its own suggestion
+  for (const s of list) { s.gate[id] = copyPoly(s.sug[id]); delete s.on[id]; }
+  exported = null;
+  commitGate(curStep, list);
+  render();
+}, "going back to the marmots' gate"));
+$('toAll').addEventListener('click', safe(() => {
+  S.everyone = !S.everyone;
+  const s = S.samples[cur];
+  if (S.everyone && !peek && !drawing && s.moved[S.steps[curStep].id]) changed([s]);   // the gate you made here goes to the others at once
+  else if (drawing) $('toAll').setAttribute('aria-pressed', String(S.everyone)); else render();
+}, 'applying to every sample'));
 
 // Flying through the markers: Cmd (or Ctrl) with J for the next and K for the one before, Shift for the other
 // axis. It only looks. The gate keeps its own channels until you draw on the pair in view, or say to use it.
@@ -698,7 +721,7 @@ if (bridge) {
 // ---------------------------------------------------------------- loading
 
 async function loadFiles(files, state = null) {   // File objects, read one at a time so only one is held as raw bytes
-  const failed = [];
+  const failed = [], before = S.samples.slice();
   for (const f of files) {
     $('status').textContent = `Reading ${f.name}…`;
     await new Promise((r) => setTimeout(r, 0));   // let the line above show
@@ -716,6 +739,7 @@ async function loadFiles(files, state = null) {   // File objects, read one at a
   clearPlotCache();
   if (state && S.samples.length) restoreState(state);
   startOrRefresh();
+  if (!state) shareWithNew(before);
   render();
   for (const e of failed) window.showError(e, 'reading a file');
 }
