@@ -23,9 +23,11 @@
     <div><b>Your files</b><p>They are read here in your browser. Nothing is uploaded until you are back in MARMOT and press Upload all. Drop more FCS files anywhere on this page to add them.</p></div>
   </div>
   <div class="note warn" id="loadNotes" hidden></div>
+  <details class="notes" id="fileNotes" hidden><summary></summary><ul></ul></details>
 
   <div class="stepbar">
     <nav class="steps" id="steps" aria-label="Gates"></nav>
+    <button id="dock" class="go" aria-pressed="false" title="What spills into the channels of the gate you are on"></button>
     <button id="review" class="primary go" hidden>Review and finish</button>
     <button id="export" class="primary go" hidden>Gate and carry on to MARMOT</button>
   </div>
@@ -47,7 +49,6 @@
         <button id="toAll" title="Use this sample's gate for every sample">Copy to every sample</button>
         <button id="reset">Back to the marmots' gate</button>
         <button id="flip" title="Keep the cells on the other side of the gate's edge">Keep the other side</button>
-        <button id="dock" aria-pressed="false" title="What spills into this gate's two channels. Change a number and the gate follows">Compensation alongside</button>
         <button id="remove" class="quiet">Remove this gate</button>
       </div>
       <label class="axis"><span>Up</span><select id="gy" aria-label="Channel up the side"></select></label>
@@ -56,25 +57,41 @@
       <div class="note" id="note"></div>
     </section>
     <aside class="card spill" id="spill" hidden>
-      <h2>Compensation</h2>
+      <div class="head"><h2>Compensation</h2><button id="undock" class="quiet" aria-label="Close compensation">×</button></div>
       <div class="tools modes" role="group" aria-label="Which matrix to apply">
         <button data-mode="off">Off</button><button data-mode="file">File's</button><button data-mode="own">Mine</button>
       </div>
       <div class="note warn" id="spillBad" hidden></div>
       <div id="spillList"></div>
-      <p class="foot"><button class="lnk" id="spillAll">The whole matrix</button><button class="lnk" data-undo="1">Undo mine</button></p>
+      <p class="foot"><button class="lnk" id="spillAll">Open the whole matrix</button><button class="lnk" data-undo="1">Undo mine</button></p>
     </aside>
   </div>
 
-  <div class="grid comp" id="comp" hidden>
-    <section class="card main">
-      <div class="head"><h2>Compensation</h2><div class="kept" id="cWhich"></div></div>
+  <div class="card" id="summary" hidden>
+    <div class="head"><h2>What the gates leave</h2><div class="kept" id="sumHead"></div></div>
+    <div class="note warn" id="sumWarn" hidden></div>
+    <div class="note ok" id="result" hidden></div>
+    <table class="sum">
+      <thead><tr id="sumHeadRow"></tr></thead>
+      <tbody id="sumBody"></tbody>
+      <tfoot><tr id="sumFoot"></tr></tfoot>
+    </table>
+    <p class="caveat">The marmots make one gated FCS file per sample, with every event that sits inside the last gate, in its original order and with every channel. Those take the place of your files in the upload list. They also write down the gates themselves, for you to download. Your original files are not changed.</p>
+  </div>
+
+  <dialog id="box" aria-labelledby="boxTitle">
+    <header class="boxtop">
+      <h2 id="boxTitle">Compensation <small id="cWhich"></small></h2>
       <div class="tools modes" role="group" aria-label="Which matrix to apply">
-        <button data-mode="off">Not applied</button>
+        <button data-mode="off">Off</button>
         <button data-mode="file">Each file's own matrix</button>
         <button data-mode="own">My own matrix</button>
-        <button data-undo="1" class="quiet">Throw my changes away</button>
+        <button data-undo="1" class="lnk">Throw my changes away</button>
       </div>
+      <button id="boxDone" class="primary go">Done</button>
+    </header>
+    <div class="grid comp" id="comp">
+    <section class="card main">
       <p class="caveat" id="cSay"></p>
       <div class="mwrap"><table class="matrix" id="matrix"></table></div>
       <p class="legend"><span>Each row is a colour, each column the channel it spills into, in per cent. Click a square to look at that pair.</span><button id="cHidden" class="lnk" hidden></button></p>
@@ -94,18 +111,7 @@
       <div class="note ok" id="cNote"></div>
     </section>
   </div>
-
-  <div class="card" id="summary" hidden>
-    <div class="head"><h2>What the gates leave</h2><div class="kept" id="sumHead"></div></div>
-    <div class="note warn" id="sumWarn" hidden></div>
-    <div class="note ok" id="result" hidden></div>
-    <table class="sum">
-      <thead><tr id="sumHeadRow"></tr></thead>
-      <tbody id="sumBody"></tbody>
-      <tfoot><tr id="sumFoot"></tr></tfoot>
-    </table>
-    <p class="caveat">The marmots make one gated FCS file per sample, with every event that sits inside the last gate, in its original order and with every channel. Those take the place of your files in the upload list. They also write down the gates themselves, for you to download. Your original files are not changed.</p>
-  </div>
+  </dialog>
 
   <p class="credit">Gating maths by Kestrel (MIT), used unchanged. Screen by the marmots. <a href="https://github.com/maxjcarlino/Kestrel" target="_blank" rel="noopener">https://github.com/maxjcarlino/Kestrel</a></p>
 </div>

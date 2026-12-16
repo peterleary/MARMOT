@@ -80,30 +80,33 @@ const shortOf = (s) => shorts[S.samples.indexOf(s)] || s.stem;
 function render() {
   if (drawing) stopDrawing();
   drag = null;
-  if (view !== 'comp') settleComp();   // the gates catch up with the matrix once you leave its page
+  if ($('box').open) return renderComp();   // the page underneath catches up when the matrix is closed
+  settleComp();
   const n = S.samples.length;
   $('status').textContent = n ? `${num(n)} ${n === 1 ? 'file' : 'files'}, ${num(S.samples.reduce((t, s) => t + s.N, 0))} events` : 'No FCS files yet. Drop some anywhere on the page.';
-  const notes = Array.from(turnedAway.values()).concat(S.setupNotes, S.notes);
+  const notes = Array.from(turnedAway.values()).concat(S.compNote || []), quiet = S.setupNotes.concat(S.notes);   // what needs doing, and what is good to know
+  $('fileNotes').hidden = !quiet.length;
+  $('fileNotes').firstElementChild.textContent = `${quiet.length} ${quiet.length === 1 ? 'note' : 'notes'} about your files`;
+  $('fileNotes').lastElementChild.innerHTML = quiet.map((t) => `<li>${esc(t)}</li>`).join('');
   $('loadNotes').hidden = !notes.length;
   $('loadNotes').innerHTML = notes.length ? `<ul>${notes.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '';
   shorts = shortNames(S.samples.map((s) => s.stem));
   if (curStep >= S.steps.length) curStep = Math.max(0, S.steps.length - 1);
   if (cur >= n) cur = Math.max(0, n - 1);
   const none = !n || !S.steps.length;
-  if ((none && view === 'summary') || (!n && view === 'comp')) view = 'gate';
-  const waiting = compWaiting();
-  $('steps').innerHTML = !n ? '' : `<button data-comp="1" aria-pressed="${view === 'comp'}"${waiting ? ' title="The files carry a matrix that is not applied"' : ''}>Compensation${compInWords() ? ' on' : waiting ? '<span class="dot"></span>' : ''}</button><i></i>` + S.steps.map((st, i) => `<button data-i="${i}" aria-pressed="${view === 'gate' && i === curStep}">${i + 1}. ${esc(st.name)}</button>`).join('<i></i>')
+  if (none && view === 'summary') view = 'gate';
+  $('steps').innerHTML = !n ? '' : S.steps.map((st, i) => `<button data-i="${i}" aria-pressed="${view === 'gate' && i === curStep}">${i + 1}. ${esc(st.name)}</button>`).join('<i></i>')
     + '<button class="add" data-add="1" title="Add another gate after the last one">+ Add a gate</button>';
-  $('comp').hidden = view !== 'comp';
+  $('dock').hidden = none || view !== 'gate';
+  $('dock').innerHTML = `Compensation${compInWords() ? ' on' : compWaiting() ? '<span class="dot" title="Your files carry a matrix that is not applied"></span>' : ''}`;
   $('work').classList.toggle('beside', dock);
   $('spill').hidden = !dock;
   $('review').hidden = none || view === 'summary';
   $('export').hidden = none || view !== 'summary';
-  $('empty').hidden = !none || view === 'comp';
+  $('empty').hidden = !none;
   $('emptyTxt').textContent = !n ? 'Nothing to gate yet.' : 'No gates yet. Press "+ Add a gate" to start your cascade.';
   $('work').hidden = none || view !== 'gate';
   $('summary').hidden = none || view !== 'summary';
-  if (view === 'comp') return renderComp();
   if (none) return;
   if (view === 'summary') return renderSummary();
 
@@ -118,7 +121,6 @@ function render() {
   $('keptPct').textContent = pct(k.after, k.before);
   $('keptTxt').textContent = `of ${parent}, ${num(k.after)} of ${num(k.before)}`;
   $('dock').setAttribute('aria-pressed', String(dock));
-  $('dock').hidden = !matrixOf(s) && !!compBlocks().own;
   const note = $('note'), msg = s.flag[st.id];
   if (msg && !s.moved[st.id]) { note.className = 'note warn'; note.textContent = msg; } else {
     note.className = 'note ok';
@@ -196,7 +198,7 @@ function renderModes(why) {
 function renderComp() {
   const s = S.samples[cur], mode = S.comp.mode, why = compBlocks(), m = matrixOf(s);
   renderModes(why);
-  $('cWhich').textContent = mode === 'own' ? 'One matrix for every sample' : m ? `The matrix in ${shortOf(s)}` : '';
+  $('cWhich').textContent = mode === 'own' ? 'one matrix for every sample' : m ? `the matrix in ${shortOf(s)}` : '';
   $('cSay').textContent = why.own && why.file ? `${why.file} The marmots leave the values as they are.`
     : mode === 'own' ? 'Your own matrix is applied to every sample. Your original files are not changed.'
     : mode === 'file' ? `The matrix saved in each file is applied to that file.${matricesDiffer() ? ' The files do not all carry the same one, so each sample gets its own.' : ''}`
@@ -219,7 +221,7 @@ function renderComp() {
     + on.map((i) => `<tr><th class="${i === f ? 'on' : ''}" title="${esc(chanLabel(names[i]))}">${esc(shortChan(names[i]))}</th>${on.map((j) => { const v = m.matrix[i][j]; return i === j ? '<td class="me"></td>'
       : `<td data-f="${i}" data-t="${j}" class="${i === f && j === t ? 'sel' : ''}${Math.abs(v) >= 0.0995 ? ' long' : ''}" style="${tint(v)}" title="${esc(`${shortChan(names[i])} into ${shortChan(names[j])}, ${per(v)}%`)}">${v ? per(v).toFixed(1).replace('-', '−') : ''}</td>`; }).join('')}</tr>`).join('') + '</tbody>';
   $('cHidden').hidden = !off && !showAll;
-  $('cHidden').textContent = showAll ? 'Hide the colours without spill' : `Show the ${off} ${off === 1 ? 'colour' : 'colours'} without spill too`;
+  $('cHidden').textContent = showAll ? 'Hide the colours without spill' : `Show all ${names.length} colours`;
   const opts = (sel) => names.map((n) => `<option value="${esc(n)}"${n === sel ? ' selected' : ''} title="${esc(chanLabel(n))}">${esc(shortChan(n))}</option>`).join('');
   $('cFrom').innerHTML = opts(pair.from);
   $('cInto').innerHTML = opts(pair.into);
@@ -250,8 +252,8 @@ function fitMatrix(m, f, t) {
   const n = on.length, beside = W - need(n) - 14 >= 340;
   page.classList.toggle('below', !beside);
   const w = Math.min(38, Math.max(SQ, ((beside ? Math.min(W * 0.66, W - 354) : W - 16) - NAMES - EDGE) / n));
-  page.style.gridTemplateColumns = beside ? `${NAMES + w * n + EDGE}px minmax(0, 1fr)` : '';
-  const tbl = $('matrix'), top = 70, H = beside ? tbl.parentElement.clientHeight : window.innerHeight - 205;   // 205: what stands above it
+  page.style.gridTemplateColumns = beside ? `${Math.max(420, NAMES + w * n + EDGE)}px minmax(0, 1fr)` : '';
+  const tbl = $('matrix'), top = 70, H = beside ? tbl.parentElement.clientHeight : window.innerHeight - 200;   // 200: what stands above it
   tbl.style.width = `${NAMES + w * n}px`;
   tbl.style.setProperty('--w', `${w}px`);
   tbl.style.setProperty('--names', `${NAMES}px`);
@@ -268,6 +270,7 @@ function renderSpill(again = false) {
   if (key === listed && !again) return;   // the rows keep their places while you work on them
   listed = key;
   if (!m) { $('spillList').innerHTML = `<p class="caveat">${esc(why.own ? `${why.own} The marmots leave the values as they are.` : `${why.file} You can still make a matrix of your own.`)}</p>`; return; }
+  if (!m.names.includes(st.x) && !m.names.includes(st.y)) { $('spillList').innerHTML = '<p class="caveat">This gate is not drawn on a colour, so compensation does not change it. Pick a gate on a marker to see what spills into it.</p>'; return; }
   $('spillList').innerHTML = [st.x, st.y].map((ch) => {
     const t = m.names.indexOf(ch);
     if (t < 0) return `<h3>${esc(shortChan(ch))}</h3><p class="caveat">Not in the matrix, so nothing is taken out of it.</p>`;
@@ -336,8 +339,13 @@ $('spillList').addEventListener('change', safe((e) => {   // another colour for 
   p.value = '';
   p.previousElementSibling.querySelector('input').select();
 }, 'adding a colour'));
-$('spillAll').addEventListener('click', safe(() => { view = 'comp'; const m = matrixOf(S.samples[cur]), st = S.steps[curStep]; if (m && m.names.includes(st.x) && m.names.includes(st.y)) pair = { from: st.x, into: st.y }; render(); }, 'showing the matrix'));
-$('dock').addEventListener('click', safe(() => { dock = !dock; listed = ''; render(); }, 'showing the spills'));
+/** The whole matrix opens over the page, and closing it leaves you where you were. */
+function openBox() { $('box').showModal(); renderComp(); }
+$('boxDone').addEventListener('click', () => $('box').close());
+$('box').addEventListener('close', safe(() => { listed = ''; render(); }, 'closing the matrix'));
+$('undock').addEventListener('click', safe(() => { dock = false; render(); }, 'closing the list'));
+$('spillAll').addEventListener('click', safe(() => { const m = matrixOf(S.samples[cur]), st = S.steps[curStep]; if (m && m.names.includes(st.x) && m.names.includes(st.y)) pair = { from: st.x, into: st.y }; openBox(); }, 'showing the matrix'));
+$('dock').addEventListener('click', safe(() => { if (drawing) stopDrawing(); dock = !dock; listed = ''; render(); }, 'showing the spills'));
 
 function changed(list) { exported = null; commitGate(curStep, list); render(); }
 
@@ -348,12 +356,11 @@ $('helpBtn').addEventListener('click', () => { const h = $('help'); h.hidden = !
 $('steps').addEventListener('click', safe((e) => {
   const b = e.target.closest('button');
   if (!b) return;
-  if (b.dataset.comp) view = 'comp';
-  else if (b.dataset.add) { exported = null; addGate(); curStep = S.steps.length - 1; view = 'gate'; }
+  if (b.dataset.add) { exported = null; addGate(); curStep = S.steps.length - 1; view = 'gate'; }
   else { view = 'gate'; curStep = +b.dataset.i; }
   render();
 }, 'changing gate'));
-$('sumWarn').addEventListener('click', safe((e) => { const b = e.target.closest('button'); if (b) { if (b.dataset.comp) view = 'comp'; else { view = 'gate'; curStep = +b.dataset.i; } render(); window.scrollTo(0, 0); } }, 'showing the gate'));
+$('sumWarn').addEventListener('click', safe((e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.comp) return openBox(); view = 'gate'; curStep = +b.dataset.i; render(); window.scrollTo(0, 0); }, 'showing the gate'));
 $('review').addEventListener('click', safe(() => { view = 'summary'; render(); window.scrollTo(0, 0); }, 'showing the summary'));
 $('gname').addEventListener('change', safe((e) => { exported = null; S.steps[curStep].name = e.target.value.trim() || 'Gate'; render(); }, 'renaming the gate'));
 function repoint(axis, value) {

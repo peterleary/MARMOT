@@ -148,7 +148,10 @@ export function compBlocks() {
 function startMatrix(s = S.samples.find((t) => t.spill.names)) {
   if (s && s.spill.names) return copyMatrix(s.spill);
   const layout = { little: true };
-  return emptyMatrix(S.channels.filter((c) => c.kind === 'fluor' && S.samples.every((t) => !whyNotChannels([c.name], t.parsed, layout))).map((c) => c.name));
+  // MARMOT's own rule for a marker: a name of its own, not just the channel's again. It leaves out the raw
+  // detectors and shape measurements of spectral and imaging instruments. Files without any names use every channel.
+  const own = (c) => !!c.label && c.label.trim() !== c.name.trim(), named = S.channels.some((c) => c.kind === 'fluor' && own(c));
+  return emptyMatrix(S.channels.filter((c) => c.kind === 'fluor' && (!named || own(c)) && S.samples.every((t) => !whyNotChannels([c.name], t.parsed, layout))).map((c) => c.name));
 }
 export const matricesDiffer = () => { const w = S.samples.filter((s) => s.spill.names); return w.some((s) => !sameMatrix(s.spill, w[0].spill)); };
 /** Files that all carry a usable matrix nobody has applied. */
@@ -230,7 +233,12 @@ export function rebuildChannels() {
   S.channels = [];
   S.specs = {};
   if (!S.samples.length) return;
-  for (const s of S.samples) for (const w of s.warnings) S.notes.push(`${s.name} ${w}`);
+  const said = new Map();   // the same note for several files is given once
+  for (const s of S.samples) for (const w of s.warnings) said.set(w, (said.get(w) || []).concat(s.name));
+  for (const [w, who] of said) {
+    S.notes.push(who.length > 1 && who.length === S.samples.length && /^has /.test(w) ? `Every file ${w}`
+      : `${who[0]} ${w}${who.length > 1 ? ` The same goes for ${who.slice(1).join(', ')}.` : ''}`);
+  }
   const first = S.samples[0];
   const seen = new Set();
   const missing = new Set();
@@ -606,7 +614,6 @@ export function startOrRefresh() {
     if (why) { S.comp.mode = 'off'; S.comp.ver++; S.compNote = `Compensation was switched off. ${why}`; }
   }
   rebuildChannels();
-  if (S.compNote) S.notes.unshift(S.compNote);
   if (!S.samples.length) return;
   if (!S.started) {
     S.started = true;
