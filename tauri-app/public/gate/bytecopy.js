@@ -3,9 +3,11 @@
 // Kestrel reads a file into 32-bit decimals for plotting and gating. The gated file is not written from
 // those: each kept event's row of bytes is copied, unchanged, from the original File, and the original
 // TEXT is kept word for word apart from the few keywords that have to change. So every value is the
-// original's, whatever the channel type. No DOM in here, so it also runs in Node (see test/).
+// original's, whatever the channel type. The one exception is a file the user asked to compensate: there
+// the compensated channels, and only those, get new values. No DOM in here, so it also runs in Node (see test/).
 
 import { parseFCS } from './vendor/kestrel/src/core/fcs-parse.js';
+import { isMatrixKeyword } from './compensate.js';
 
 const utf8 = new TextDecoder('utf-8');
 const cp1252 = new TextDecoder('windows-1252');
@@ -215,7 +217,9 @@ export function analyseFCS(bytes, dataset = 0) {
     if (Math.abs(L - need) > 1) throw new LayoutError(`its data segment holds ${L} bytes, but ${n} events of ${rowBytes} bytes need ${need}`);
     if (base + start + need > bytes.length) throw new LayoutError('the file ends before its last event');
   }
+  const order = String(get('$BYTEORD') ?? '').replace(/\s/g, '');
   return {
+    little: order === '1,2,3,4' ? true : order === '4,3,2,1' ? false : null,
     version: h.version, base, delim: t.delim, useUtf8: t.useUtf8, pairs: t.pairs, keywords: t.keywords, folded: t.folded,
     types, widths, rowBytes, nEvents: n, dataStart: base + start, fileSize: bytes.length,
     head: bytes.slice(base, base + h.textEnd + 1),   // to tell, at export, that the file has not changed
@@ -269,6 +273,9 @@ async function eachRow(file, L, indices, fn) {
   }
 }
 
+/** Where in a row each of these channels starts. */
+const offsets = (L, idx) => idx.map((p) => L.widths.slice(0, p).reduce((a, w) => a + w, 0));
+
 // ---------------------------------------------------------------- writing
 
 function pad8(v) {
@@ -281,8 +288,10 @@ function pad8(v) {
  * The gated file: the original's header version, its TEXT with only REWRITTEN and `extra` changed or
  * added, then the kept events' rows copied from `file`. `extra` are keywords to set (the MARMOT_* ones),
  * spelled as they should be written. Returns a Uint8Array.
+ * `comp` is left out for a plain copy. With { idx, columns, parts } the channels `idx` are written with the
+ * compensated values in `columns` (per channel, all events), and the matrix keywords are left out.
  */
-export async function writeGated(file, L, indices, extra = {}) {
+export async function writeGated(file, L, indices, extra = {}, comp = null) {
   await sameFile(file, L);
   checkIndices(L, indices);
   const n = indices.length;
@@ -302,7 +311,8 @@ export async function writeGated(file, L, indices, extra = {}) {
     if (s.endsWith(delimChar)) s += ' ';
     return escape(encodeString(s, L.useUtf8), d);
   };
-  const present = new Set(L.pairs.map((p) => p.K));
+  const pairs = comp ? L.pairs.filter((p) => !isMatrixKeyword(p.K)) : L.pairs;
+  const present = new Set(pairs.map((p) => p.K));
   const added = [];
   for (const [K, [k]] of set) if (!present.has(K) && (ALWAYS.includes(K) || !REWRITTEN.includes(K))) added.push([K, k]);
 
@@ -310,7 +320,7 @@ export async function writeGated(file, L, indices, extra = {}) {
     const parts = [Uint8Array.of(d)];
     let len = 1;
     const push = (a) => { parts.push(a, Uint8Array.of(d)); len += a.length + 1; };
-    for (const p of L.pairs) { push(p.k); push(set.has(p.K) ? encVal(set.get(p.K)[1]) : p.v); }
+    for (const p of pairs) { push(p.k); push(set.has(p.K) ? encVal(set.get(p.K)[1]) : p.v); }
     for (const [K, k] of added) { push(escape(encodeString(k, L.useUtf8), d)); push(encVal(set.get(K)[1])); }
     const out = new Uint8Array(len);
     let o = 0;
@@ -339,7 +349,12 @@ export async function writeGated(file, L, indices, extra = {}) {
   out.set(encoder.encode(header), 0);
   out.set(text, HEADER);
   let pos = HEADER + text.length;
-  await eachRow(file, L, indices, (k, row) => { out.set(row, pos); pos += W; });
+  const dv = new DataView(out.buffer), off = comp ? offsets(L, comp.idx) : [];
+  await eachRow(file, L, indices, (k, row) => {
+    out.set(row, pos);
+    for (let j = 0; j < off.length; j++) dv.setFloat32(pos + off[j], comp.columns[j][indices[k]], L.little);
+    pos += W;
+  });
   out.set(encoder.encode('00000000'), pos);   // no CRC worked out, as the standard allows
   return out;
 }
@@ -354,8 +369,10 @@ const sameBits = (a, b) => a === b || (a !== a && b !== b);
  * and TEXT; (b) Kestrel reads the written file with the expected events and channel names, and the same
  * values as it read from the original for those events; (c) every original keyword is there with the same
  * value, apart from REWRITTEN and the keys of `extra`, and nothing else was added.
+ * With `comp`, its channels are worked out once more from the original's bytes and must match exactly,
+ * every other channel must still be byte-identical, and the matrix keywords must be gone.
  */
-export async function checkGated(written, file, L, indices, parsed, extra = {}) {
+export async function checkGated(written, file, L, indices, parsed, extra = {}, comp = null) {
   const n = indices.length;
   // (a)
   let WL;
@@ -364,13 +381,28 @@ export async function checkGated(written, file, L, indices, parsed, extra = {}) 
   if (WL.nEvents !== n) return `holds ${WL.nEvents} events, expected ${n}`;
   if (WL.rowBytes !== L.rowBytes) return `has rows of ${WL.rowBytes} bytes, the original ${L.rowBytes}`;
   const W = L.rowBytes;
-  let badRows = 0;
+  let badRows = 0, badComp = 0;
+  const off = comp ? offsets(L, comp.idx) : [], isComp = new Uint8Array(W);
+  for (const o of off) isComp.fill(1, o, o + 4);
+  // the channels the sums draw on, counted along the matrix
+  const all = off, raw = new Float64Array(off.length), where = new Map(comp ? comp.idx.map((p, j) => [p, j]) : []);
+  const parts = comp ? comp.parts.map((list) => list.map(([p, w]) => [where.get(p), w])) : [];
+  const out = new DataView(written.buffer, written.byteOffset, written.length);
   await sameFile(file, L);
   await eachRow(file, L, indices, (k, row) => {
     const o = WL.dataStart + k * W;
-    for (let j = 0; j < W; j++) if (written[o + j] !== row[j]) { badRows++; break; }
+    for (let j = 0; j < W; j++) if (!isComp[j] && written[o + j] !== row[j]) { badRows++; break; }
+    if (!comp) return;
+    const was = new DataView(row.buffer, row.byteOffset, W);
+    for (let p = 0; p < raw.length; p++) raw[p] = was.getFloat32(all[p], L.little);
+    for (let j = 0; j < off.length; j++) {
+      let t = 0;
+      for (const [p, w] of parts[j]) t += raw[p] * w;
+      if (!sameBits(out.getFloat32(o + off[j], L.little), Math.fround(t))) { badComp++; break; }
+    }
   });
   if (badRows) return `${badRows} events differ from the original file byte for byte`;
+  if (badComp) return `${badComp} events are not compensated as the matrix says`;
   // (b)
   let back;
   try { back = parseFCS(written, { applyGain: false }); } catch (e) { return `Kestrel could not read it back (${e.message})`; }
@@ -379,7 +411,7 @@ export async function checkGated(written, file, L, indices, parsed, extra = {}) 
   let badVals = 0;
   for (let p = 0; p < back.channels.length; p++) {
     if (back.channels[p].name !== parsed.channels[p].name) return `channel ${p + 1} is called ${back.channels[p].name}, expected ${parsed.channels[p].name}`;
-    const a = back.columns[p], b = parsed.columns[p];
+    const a = back.columns[p], b = where.has(p) ? comp.columns[where.get(p)] : parsed.columns[p];
     for (let k = 0; k < n; k++) if (!sameBits(a[k], b[indices[k]])) badVals++;
   }
   if (badVals) return `Kestrel reads ${badVals} values differently from the original`;
@@ -388,6 +420,7 @@ export async function checkGated(written, file, L, indices, parsed, extra = {}) 
   const orig = parsed.keywords, got = back.keywords;
   for (const k of Object.keys(orig)) {
     if (changed.has(k.toUpperCase())) continue;
+    if (comp && isMatrixKeyword(k.trim().toUpperCase())) { if (k in got) return `the matrix keyword ${k} is still there`; continue; }
     if (!(k in got)) return `the keyword ${k} is missing`;
     if (got[k] !== orig[k]) return `the keyword ${k} has changed`;
   }

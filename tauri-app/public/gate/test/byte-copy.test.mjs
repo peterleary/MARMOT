@@ -269,5 +269,56 @@ console.log('- through cyto.js (addSample, buildExport)');
   console.log(`  turned away: ${refused}`);
 }
 
+// 8. compensation: the values written, the matrix taken out, and what is refused
+console.log('- compensation');
+{
+  const reset = () => { cyto.S.samples = []; cyto.S.steps = []; cyto.S.started = false; cyto.S.comp = { mode: 'off', own: null, ver: 0, stale: false }; };
+  const N = 400, M = [[1, 0.2, 0], [-0.05, 1, 0.1], [0, 0.3, 1]];
+  const chans = ['FSC-A', 'B1-A', 'B2-A', 'B3-A', 'Time'].map((name) => ({ name, type: 'F', bits: 32 }));
+  const truth = [1, 2, 3].map((c) => Array.from({ length: N }, (_, i) => ((i * 37 * c) % 1000) * (c + 1)));
+  const spilt = [0, 1, 2].map((j) => truth[0].map((_, i) => Math.fround(truth[0][i] * M[0][j] + truth[1][i] * M[1][j] + truth[2][i] * M[2][j])));
+  const vals = [Array.from({ length: N }, (_, i) => 1000 + i), ...spilt, Array.from({ length: N }, (_, i) => i)];
+  const spill = (names, m) => [names.length, ...names, ...m.flat()].join(',');
+  const make = (little, extra) => buildFCS({ pairs: [['$PAR', 5], ['$TOT', N], ['$DATATYPE', 'F'], ['$BYTEORD', little ? '1,2,3,4' : '4,3,2,1'], ['$MODE', 'L'], ['$NEXTDATA', 0]].concat(extra, chanPairs(chans)), data: packRows(chans, vals, little) });
+  const names = ['B1-A', 'B2-A', 'B3-A'];
+  const load = (bytes, name = 'c.fcs') => { const f = new File([bytes], name); return cyto.addSample(name, bytes.buffer, f); };
+  for (const little of [true, false]) {
+    reset();
+    load(make(little, [['$SPILLOVER', spill(names, M)], ['APPLY COMPENSATION', 'TRUE']]));
+    cyto.startOrRefresh(); cyto.addGate();
+    ok(cyto.compWaiting(), 'a file with a matrix is noticed');
+    const plain = (await cyto.buildExport([])).find((f) => /fcs$/.test(f.name));
+    ok(plain.check === '' && parseFCS(plain.body).spillover, 'switched off, the file is copied with its matrix');
+    const state = (() => { cyto.setCompMode('file'); cyto.settleComp(); return cyto.saveState(); })();
+    const out = (await cyto.buildExport([])).find((f) => /fcs$/.test(f.name));
+    ok(out.check === '', `the check passes (${out.check})`);
+    const back = parseFCS(out.body, { applyGain: false }), kept = cyto.S.samples[0].pops[0];
+    ok(back.nEvents === kept.length && kept.length > 0, 'the kept events are there');
+    let worst = 0;
+    for (let c = 0; c < 3; c++) kept.forEach((e, k) => { worst = Math.max(worst, Math.abs(back.columns[c + 1][k] - truth[c][e])); });
+    ok(worst < 0.01, `the spill is taken out (off by ${worst})`);
+    ok(Array.from(kept).every((e, k) => back.columns[0][k] === vals[0][e] && back.columns[4][k] === vals[4][e]), 'the other channels are untouched');
+    ok(!back.spillover && !Object.keys(back.keywords).some((k) => /SPILL/i.test(k)), 'the matrix cannot be applied a second time');
+    ok(String(back.keywords.MARMOT_COMPENSATION).startsWith('3,B1-A') && back.keywords['APPLY COMPENSATION'] === 'FALSE', 'the matrix used is written down');
+    load(out.body, 'again.fcs');
+    ok(cyto.compBlocks().own.includes('already compensated'), 'a compensated file is not compensated again');
+    reset();
+    load(make(little, [['$SPILLOVER', spill(names, M)], ['APPLY COMPENSATION', 'TRUE']]));
+    cyto.restoreState(state); cyto.startOrRefresh();
+    const twice = (await cyto.buildExport([])).find((f) => /fcs$/.test(f.name));
+    ok(Buffer.compare(Buffer.from(twice.body), Buffer.from(out.body)) === 0, 'coming back later gives the same file');
+  }
+  const why = (extra) => { reset(); load(make(true, extra)); cyto.startOrRefresh(); return cyto.compBlocks(); };
+  ok(/no channel called/.test(why([['$SPILLOVER', spill(['B1-A', 'X-A'], [[1, 0.1], [0, 1]])]]).file), 'a matrix for other channels is refused');
+  ok(/unmixing matrix/.test(why([['SPILL', spill(names, M)], ['BDSPECTRAL UNMIXED', 'x']]).file), 'an unmixing matrix is refused');
+  ok(/diagonal/.test(why([['$SPILLOVER', spill(['B1-A', 'B2-A'], [[0.5, 0.1], [0, 1]])]]).file), 'a matrix without 100% on its diagonal is refused');
+  const bare = why([]);
+  ok(/carries no/.test(bare.file) && bare.own === '', 'without a matrix you can still make your own');
+  cyto.addGate(); cyto.editSpill('B1-A', 'B2-A', 0.2, cyto.S.samples[0]);
+  let err = ''; try { cyto.editSpill('B2-A', 'B1-A', 5, cyto.S.samples[0]); } catch (e) { err = e.message; }
+  ok(/singular/.test(err) && cyto.S.comp.own.matrix[1][0] === 0, 'an impossible matrix is refused and the last one kept');
+  reset();
+}
+
 console.log(failures ? `\n${failures} FAILED` : '\nAll byte-copy tests passed.');
 process.exit(failures ? 1 : 0);

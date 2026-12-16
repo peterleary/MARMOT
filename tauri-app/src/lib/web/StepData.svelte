@@ -70,20 +70,32 @@
   // Gate first (beta): gate the waiting FCS files in the browser before they are uploaded
   let gating = $state(false);
   let pendingFcs = $derived($pending.filter((f) => !isSheet(f)));
-  function gated(result) { applyGated(result); gating = false; }
+  // What Gate first opens with: the waiting files; once files were gated, the
+  // originals of those and any ungated ones added since, with the gates as left
+  let toGate = $derived($gateRecord
+    ? [...new Map([...$gateRecord.originals, ...pendingFcs.filter((f) => !$gateRecord.names.includes(f.name))].map((f) => [f.name, f])).values()]
+    : pendingFcs);
+  let regatable = $derived(!$progress && $pipelineState !== "running");
+  async function gated(result) {
+    try { await applyGated(result); }
+    catch (e) { tell("The marmots couldn't replace the files gated earlier: " + (e.message || e)); }
+    gating = false;
+  }
   // Gate first holds every file in the browser's memory, and several times
   // over while it works, so a lot of data can run the tab out of memory
   const GATE_BYTES = 1.5 * 1024 ** 3;
   async function openGate() {
-    const bytes = pendingFcs.reduce((n, f) => n + f.size, 0);
+    const bytes = toGate.reduce((n, f) => n + f.size, 0);
     const where = isLocal ? "into memory, and above about 1.5 GB the app" : "into your browser's memory, and above about 1.5 GB the tab";
     if (bytes > GATE_BYTES && !(await ask(`These files come to ${mb(bytes)}. Gate first reads them all ${where} can run out of memory and stop. Gating fewer files at a time is safer. Open Gate first with all of them anyway?`))) return;
+    if ($gateRecord?.names.some((n) => $uploadedFcs.includes(n))
+      && !(await ask("Change the gates? When you press Gate and carry on, the gated files you uploaded are replaced, and the new ones need uploading again. What you filled in is kept. Going back without gating changes nothing."))) return;
     gating = true;
   }
   // After gating, the waiting FCS files that are not gated ones (Gate first
   // could not use them, or they were added later), named so that gated and
   // ungated files are never uploaded together unawares
-  let ungated = $derived($gateRecord && pendingFcs.some((f) => $gateRecord.names.includes(f.name))
+  let ungated = $derived($gateRecord
     ? pendingFcs.map((f) => f.name).filter((n) => !$gateRecord.names.includes(n)) : []);
   const list = (names) => names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names.join("");
   // (local: the app's window has no downloads, so the file is saved in the
@@ -167,7 +179,11 @@
 <div>
   <h1>Your data</h1>
   <p class="lede">Drop your FCS files, and your metadata sheet if you have filled one in. The marmots read the rest straight from the files.</p>
-  {#if isLocal}
+  {#if hasFiles}
+  <p class="hint brief">{isLocal
+    ? "Everything stays on this computer, in the MARMOT folder in your home folder."
+    : "The marmots tidy their burrow every night. Your files and results are deleted at midnight, so download what you want to keep."}</p>
+  {:else if isLocal}
   <div class="welcome local">
     <b>Welcome!</b> Everything here runs on this computer, and nothing leaves it. Uploading copies your files into the
     MARMOT folder in your home folder, and your results are kept there too. Nothing in it is ever deleted for you.
@@ -177,8 +193,8 @@
     <b>Welcome!</b> This is a beta, here so you can explore MARMOT. For your real analyses, please
     <a href="https://github.com/peterleary/MARMOT" target="_blank" rel="noopener">download MARMOT</a> and run it on your own computer.
     Please don't upload anything especially sensitive.
+    The marmots tidy their burrow every night. Your files and results are deleted at midnight, so download what you want to keep.
   </div>
-  <p class="hint" style="margin-top: 8px">The marmots tidy their burrow every night. Your files and results are deleted at midnight, so download what you want to keep.</p>
   {/if}
 </div>
 
@@ -192,7 +208,7 @@
     <span class="hint">Nothing is uploaded until you press Upload all.</span>
   {:else if hasFiles}
     <span class="big">Drop more files here, or click to choose</span>
-    <span class="hint">{$clearedOut ? (isLocal ? "Your files are no longer in your MARMOT folder, so please upload them again." : "Your files were cleared out overnight, so please upload them again.") : `${fd.rows.length - absent.size} FCS files${sheetRead ? " and your sheet" : ""} uploaded`}</span>
+    <span class="hint">{$clearedOut ? (isLocal ? "Your files are no longer in your MARMOT folder, so please upload them again." : "Your files were cleared out overnight, so please upload them again.") : `${$uploadedFcs.length} FCS ${$uploadedFcs.length === 1 ? "file" : "files"}${sheetRead ? " and your sheet" : ""} uploaded`}</span>
   {:else}
     <span class="big">Drop your FCS files here, or click to choose</span>
     <span class="hint">Add your MARMOT metadata sheet (.xlsx) too, if you have filled one in.</span>
@@ -232,7 +248,7 @@
       </div>
       <span class="counts">
         <button type="button" class="btn" onclick={clearPending}>Clear</button>
-        {#if pendingFcs.length}<button type="button" class="btn" onclick={openGate}>Gate first <span class="beta">beta</span></button>{/if}
+        {#if pendingFcs.length && !$gateRecord}<button type="button" class="btn" onclick={openGate}>Gate first <span class="beta">beta</span></button>{/if}
         <button type="button" class="primary" disabled={tooBig} onclick={uploadAll}>Upload all</button>
       </span>
     </div>
@@ -257,31 +273,37 @@
   </section>
 {/if}
 
-{#if $gateRecord}
-  <p class="note gaterec">
-    <span>Gated {isLocal ? "here" : "in your browser"} ({$gateRecord.gates.join(", ")}). {$gateRecord.kept.toLocaleString("en-GB")} of {$gateRecord.of.toLocaleString("en-GB")} cells kept, in {$gateRecord.files} {$gateRecord.files === 1 ? "file" : "files"}.{$gateRecord.skipped.length ? ` No cells were left in ${$gateRecord.skipped.join(", ")}, so ${$gateRecord.skipped.length === 1 ? "it was" : "they were"} left out.` : ""} Keep the record of your gates with your results.</span>
-    <button type="button" class="btn sm" onclick={() => saveText("gates.json", $gateRecord.json)}>{isLocal ? "Save the gates" : "Download the gates"}</button>
-    <button type="button" class="btn sm" onclick={() => saveText("gates.xml", $gateRecord.xml)}>As Gating-ML</button>
-  </p>
-  {#each $gateRecord.earlier as r, i}
-    <p class="note gaterec">
-      <span>An earlier round of gating ({r.gates.join(", ")}). Its record belongs with your results too.</span>
-      <button type="button" class="btn sm" onclick={() => saveText(`gates_round${i + 1}.json`, r.json)}>{isLocal ? "Save the gates" : "Download the gates"}</button>
-      <button type="button" class="btn sm" onclick={() => saveText(`gates_round${i + 1}.xml`, r.xml)}>As Gating-ML</button>
-    </p>
-  {/each}
-  {#if ungated.length}
-    {@const unread = ungated.filter((n) => $gateRecord.failed.includes(n))}
-    <p class="note warn">{list(ungated)} {ungated.length === 1 ? "is" : "are"} not gated.{unread.length ? ` Gate first could not use ${unread.length === ungated.length ? (unread.length === 1 ? "it" : "them") : list(unread)}.` : ""} {ungated.length === 1 ? "It is" : "They are"} still in the list as {ungated.length === 1 ? "it" : "they"} came, beside the gated files. Remove {ungated.length === 1 ? "it" : "them"}, or gate {ungated.length === 1 ? "it" : "them"} elsewhere, before you upload, so that gated and ungated files don't end up in one analysis.</p>
-  {/if}
+{#if $gateRecord || $uploadNote}
+  <section class="card news" aria-live="polite">
+    {#if $gateRecord}
+      <div class="item">
+        <b>Gates</b>
+        <span>{$gateRecord.gates.join(", ")}. {$gateRecord.kept.toLocaleString("en-GB")} of {$gateRecord.of.toLocaleString("en-GB")} cells kept, in {$gateRecord.files} {$gateRecord.files === 1 ? "file" : "files"}.{$gateRecord.skipped.length ? ` No cells were left in ${$gateRecord.skipped.join(", ")}, so ${$gateRecord.skipped.length === 1 ? "it was" : "they were"} left out.` : ""}{$gateRecord.compensation ? ` Compensated. ${$gateRecord.compensation}.` : ""} Keep the record of your gates with your results.</span>
+        <span class="btns">
+          <button type="button" class="btn sm" disabled={!regatable} onclick={openGate}>Change the gates</button>
+          <button type="button" class="btn sm" onclick={() => saveText("gates.json", $gateRecord.json)}>{isLocal ? "Save the gates" : "Download the gates"}</button>
+          <button type="button" class="btn sm" onclick={() => saveText("gates.xml", $gateRecord.xml)}>As Gating-ML</button>
+        </span>
+      </div>
+      {#if ungated.length}
+        {@const unread = ungated.filter((n) => $gateRecord.failed.includes(n))}
+        <div class="item warn">
+          <b>Not gated</b>
+          <span>{list(ungated)} {ungated.length === 1 ? "is" : "are"} not gated.{unread.length ? ` Gate first could not use ${unread.length === ungated.length ? (unread.length === 1 ? "it" : "them") : list(unread)}.` : ""} {ungated.length === 1 ? "It is" : "They are"} still in the list as {ungated.length === 1 ? "it" : "they"} came, beside the gated files. Remove {ungated.length === 1 ? "it" : "them"}, or {unread.length ? `gate ${ungated.length === 1 ? "it" : "them"} elsewhere` : `press Change the gates to gate ${ungated.length === 1 ? "it" : "them"} too`}, before you upload, so that gated and ungated files don't end up in one analysis.</span>
+        </div>
+      {/if}
+    {/if}
+    {#if $uploadNote}
+      <div class="item" class:warn={$uploadNote.kind === "warn"}>
+        <b>{sheetRead ? "Your sheet" : "Your files"}</b>
+        <span>{sheetRead ? $uploadNote.text.replace("Read your metadata sheet, ", "") : $uploadNote.text}</span>
+      </div>
+    {/if}
+  </section>
 {/if}
 
 {#if gating}
-  <GateFirst files={pendingFcs} ondone={gated} oncancel={() => (gating = false)} />
-{/if}
-
-{#if $uploadNote}
-  <p class="note" class:warn={$uploadNote.kind === "warn"}>{$uploadNote.text}</p>
+  <GateFirst files={toGate} state={$gateRecord?.state} ondone={gated} oncancel={() => (gating = false)} />
 {/if}
 
 {#if !hasFiles && !$pending.length && !$progress}
@@ -387,7 +409,7 @@
 </div>
 
 <style>
-  .welcome { margin-top: 14px; padding: 12px 16px; border-radius: 10px; background: var(--amber-bg); color: var(--amber); font-size: 14px; max-width: 90ch; }
+  .welcome { margin-top: 14px; padding: 12px 16px; border-radius: 10px; background: var(--amber-bg); color: var(--amber); font-size: 14px; line-height: 1.5; }
   .welcome a { color: inherit; font-weight: 600; }
   .welcome.local { background: var(--teal-tint); color: var(--teal-dk); }
   .blank { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
@@ -410,8 +432,14 @@
   .note.warn { background: var(--amber-bg); color: var(--amber); }
   .beta { margin-left: 4px; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--amber-bg); color: var(--amber); }
   .gatehint { margin: 0 0 12px; max-width: 90ch; }
-  .gaterec { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .gaterec span { flex: 1 1 320px; }
+  .brief { margin: 6px 0 0; }
+  .card.news { padding: 0 clamp(18px, 1.6vw, 24px); font-size: 13px; line-height: 1.5; }
+  .item { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px 16px; padding: 12px 0; }
+  .item + .item { border-top: 1px solid var(--line); }
+  .item > b { font-weight: 600; }
+  .item > span:not(.btns) { color: var(--muted); overflow-wrap: anywhere; }
+  .item.warn > b, .item.warn > span { color: var(--amber); }
+  .btns { grid-column: 2; display: flex; gap: 8px; flex-wrap: wrap; }
   .checks { display: flex; flex-direction: column; gap: 6px; }
   .head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
   .counts { margin-left: auto; display: flex; gap: 6px; }

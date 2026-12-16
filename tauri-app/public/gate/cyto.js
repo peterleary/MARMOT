@@ -9,6 +9,8 @@ import { estimateLogicleW } from './vendor/kestrel/src/core/logicle.js';
 import { evaluateGate, polygonToScale, ROOT, EDGE_LO, EDGE_HI } from './vendor/kestrel/src/core/gates.js';
 import { autoPregate, findLiveThreshold, findCells, smooth1d, simplifyPolygon, guessPregateChannels } from './vendor/kestrel/src/core/autogate.js';
 import { exportGatingML } from './vendor/kestrel/src/core/gatingml.js';
+import { spilloverToString, isIdentity } from './vendor/kestrel/src/core/compensation.js';
+import { APPLIED, whyNever, whyNotChannels, fileMatrix, emptyMatrix, copyMatrix, sameMatrix, prepare, compensated } from './compensate.js';
 import { analyseFCS, matchesKestrel, writeGated, checkGated, LayoutError } from './bytecopy.js';
 
 export const KESTREL_COMMIT = '05f0c7b';
@@ -22,6 +24,7 @@ export const S = {
   steps: [],       // the cascade: { id, name, x, y, side, kind, axis }
   notes: [],       // things the user should know about the files
   setupNotes: [],  // things the user should know about the default gates
+  comp: { mode: 'off', own: null, ver: 0, stale: false },   // 'off', 'file' (each file's own matrix) or 'own' (one matrix for all)
   nextId: 1,
   started: false,
 };
@@ -34,13 +37,15 @@ function namesOf(list, all) {
   return names.length > 6 ? `${names.slice(0, 5).join(', ')} and ${names.length - 5} more` : names.join(', ');
 }
 
+let loaded = 0;   // every file read gets a number of its own
+
 /**
  * Load one file. `file` is the File it came from: the gated file is written by copying the kept events'
  * bytes out of it again at the end (bytecopy.js), so its bytes are not held while you gate.
  */
 export function addSample(fileName, buffer, file = null) {
   // applyGain false: Kestrel would otherwise divide every value by $PnG. We never alter values.
-  // parseFCS reports $SPILLOVER in its result but does not apply it; nothing here ever does.
+  // parseFCS reports $SPILLOVER in its result but does not apply it. It is only applied if the user asks (see S.comp).
   const parsed = parseFCS(buffer, { applyGain: false });
   // The gated file is a byte copy of the kept events, so its values are the original's whatever the
   // channel type. That needs a layout we can be sure of (list mode, whole bytes per channel, a data
@@ -67,6 +72,7 @@ export function addSample(fileName, buffer, file = null) {
   for (let i = 0; i < root.length; i++) root[i] = i;
   const s = {
     name: fileName, stem: fileName.replace(/\.fcs$/i, ''), parsed, N: parsed.nEvents, index, root, file, layout,
+    id: ++loaded, never: whyNever(parsed), spill: fileMatrix(parsed, layout), compCache: new Map(),
     scaledCache: new Map(), pops: [], popVer: [], gate: {}, sug: {}, flag: {}, moved: {}, cut: {}, warnings: [],
   };
   for (const w of parsed.warnings || []) s.warnings.push(w);
@@ -86,7 +92,114 @@ export function addSample(fileName, buffer, file = null) {
   return s;
 }
 
-const col = (s, ch) => { const i = s.index.get(ch); return i === undefined ? null : s.parsed.columns[i]; };
+const stored = (s, ch) => { const i = s.index.get(ch); return i === undefined ? null : s.parsed.columns[i]; };
+/** A channel's values as they are gated: compensated if that is switched on, else as stored. */
+const col = (s, ch) => (S.comp.mode === 'off' ? stored(s, ch) : compCol(s, ch));
+
+// ---------------------------------------------------------------- compensation
+
+/** The matrix on show for a sample: the user's own, or the one in its file. null if there is none. */
+export const matrixOf = (s) => (S.comp.mode === 'own' ? S.comp.own : s.spill.names ? s.spill : null);
+
+function readyFor(s) {
+  const m = matrixOf(s);
+  if (!m || isIdentity(m)) return null;   // nothing to do, so the values stay exactly as stored
+  if (s.readyFor !== m || s.readyVer !== S.comp.ver) { s.ready = prepare(m, s.parsed); s.readyFor = m; s.readyVer = S.comp.ver; s.ready.keys = s.ready.parts.map((t) => JSON.stringify(t)); }
+  return s.ready;
+}
+
+/** What a channel's values are made of. It only changes when they do, so an edit to the matrix redoes no more than it has to. */
+export function madeOf(s, ch, on = S.comp.mode !== 'off') {
+  const r = on ? readyFor(s) : null, j = r ? r.names.indexOf(ch) : -1;
+  return j < 0 ? 'stored' : r.keys[j];
+}
+
+/** A channel compensated with the matrix on show, whether or not that is switched on. */
+function compCol(s, ch) {
+  const r = readyFor(s), j = r ? r.names.indexOf(ch) : -1;
+  if (j < 0) return stored(s, ch);
+  const had = s.compCache.get(ch);
+  if (had && had.key === r.keys[j]) return had.arr;
+  const arr = compensated(s.parsed.columns, r, j);
+  s.compCache.set(ch, { key: r.keys[j], arr });
+  return arr;
+}
+
+/** At most `max` of a channel's values, thinned evenly, without working out the rest. */
+function someOf(s, ch, max) {
+  const r = S.comp.mode === 'off' ? null : readyFor(s), j = r ? r.names.indexOf(ch) : -1;
+  if (j < 0) return evenly(stored(s, ch), max);
+  return compensated(s.parsed.columns, r, j, thin(s.root, max));
+}
+
+/** Why each choice on the compensation page cannot be taken, '' when it can. */
+export function compBlocks() {
+  const never = S.samples.find((s) => s.never);
+  if (never) return { file: `${never.name} ${never.never}.`, own: `${never.name} ${never.never}.` };
+  const none = S.samples.filter((s) => !s.spill.names);
+  const file = !none.length ? '' : `${none.length === S.samples.length && none.length > 1 ? `Every file ${none[0].spill.why}` : `${none[0].name} ${none[0].spill.why}`}.`;
+  const names = (S.comp.own || startMatrix()).names;
+  let own = names.length > 1 ? '' : 'The files have fewer than two colours in common.';
+  for (const s of S.samples) { const why = own ? '' : whyNotChannels(names, s.parsed, s.layout); if (why) own = `${s.name} ${why}.`; }
+  return { file, own };
+}
+
+/** What the user's own matrix starts from: the first file's, or an empty one over the colours every file has. */
+function startMatrix(s = S.samples.find((t) => t.spill.names)) {
+  if (s && s.spill.names) return copyMatrix(s.spill);
+  const layout = { little: true };
+  return emptyMatrix(S.channels.filter((c) => c.kind === 'fluor' && S.samples.every((t) => !whyNotChannels([c.name], t.parsed, layout))).map((c) => c.name));
+}
+export const matricesDiffer = () => { const w = S.samples.filter((s) => s.spill.names); return w.some((s) => !sameMatrix(s.spill, w[0].spill)); };
+/** Files that all carry a usable matrix nobody has applied. */
+export const compWaiting = () => S.comp.mode === 'off' && S.samples.length > 0 && !compBlocks().file;
+
+function compTouched() { S.comp.ver++; S.comp.stale = true; }
+export function setCompMode(mode, s = null) {
+  if (mode === S.comp.mode) return;
+  if (mode === 'own' && !S.comp.own) S.comp.own = startMatrix(s && s.spill.names ? s : undefined);
+  S.comp.mode = mode;
+  compTouched();
+}
+/** One number of the matrix changed. The matrix is then the user's own, for every sample. */
+export function editSpill(from, into, value, s) {
+  const base = S.comp.mode === 'own' ? S.comp.own : matrixOf(s) || startMatrix();
+  const m = copyMatrix(base);
+  m.matrix[m.names.indexOf(from)][m.names.indexOf(into)] = value;
+  prepare(m, s.parsed);   // throws if the matrix can no longer be inverted, before anything is changed
+  S.comp.own = m;
+  S.comp.mode = 'own';
+  compTouched();
+}
+/** Throw the user's own matrix away and go back to the files' (or to an empty one). */
+export function resetOwn() { S.comp.own = null; S.comp.mode = compBlocks().file ? 'off' : 'file'; compTouched(); }
+
+/**
+ * After the matrix changed: new scales, new suggestions, new counts, from the first gate drawn on a channel
+ * that changed. The gates before it see the same numbers as before. Gates you moved stay where you put them.
+ */
+export function settleComp() {
+  if (!S.comp.stale) return;
+  S.comp.stale = false;
+  rebuildChannels();
+  const from = S.steps.findIndex((st) => st.from !== drawnOn(st));
+  if (from >= 0) setup(from);
+}
+/** What a gate's two axes are made of: their scales, and in every sample the parts of their values. */
+const drawnOn = (st) => [st.x, st.y].map((ch) => [tf(ch).key, ...S.samples.map((s) => `${s.id}:${madeOf(s, ch)}`)].join(';')).join('&');
+
+/** The two channels of a pair, as stored and compensated, on the same scales. For the plots on the compensation page. */
+export function pairView(s, x, y) {
+  const tx = tf(x), ty = tf(y);
+  return { tx, ty, before: [tx.scaleArray(stored(s, x)), ty.scaleArray(stored(s, y))], after: [tx.scaleArray(compCol(s, x)), ty.scaleArray(compCol(s, y))] };
+}
+
+/** What the writer needs to compensate a sample's file, or null to copy it as it is. */
+function compFor(s) {
+  const r = S.comp.mode === 'off' ? null : readyFor(s);
+  return r ? { idx: r.idx, parts: r.parts, columns: r.names.map((n) => compCol(s, n)), text: spilloverToString(matrixOf(s)) } : null;
+}
+export const compInWords = () => (S.comp.mode === 'off' || !S.samples.some(readyFor) ? '' : S.comp.mode === 'file' ? "Each file's own matrix" : 'Your own matrix, the same for every file');
 export const chan = (name) => S.channels.find((c) => c.name === name) || null;
 export const chanLabel = (name) => { const c = chan(name); return c && c.label ? `${c.label} (${c.name})` : name; };
 export const tf = (name) => makeTransform(S.specs[name]);
@@ -108,6 +221,8 @@ function evenly(arr, max) {   // the same even thinning Kestrel uses for its sca
   for (let i = 0; i < max; i++) out[i] = arr[Math.floor(i * step)];
   return out;
 }
+
+const specCache = new Map();   // channel name -> the scale worked out for it, and from what
 
 /** Work out the shared channel list, marker labels and one scale per channel from the loaded files. */
 export function rebuildChannels() {
@@ -138,13 +253,15 @@ export function rebuildChannels() {
     const per = S.samples.map((s) => s.parsed.channels[s.index.get(c.name)]);
     const dmax = Math.max(...per.map((p) => p.max));
     const dmin = Math.min(...per.map((p) => p.min));
+    const key = S.samples.map((s) => `${s.id}:${madeOf(s, c.name)}`).join('|') + c.kind, had = specCache.get(c.name);
+    if (had && had.key === key) { S.specs[c.name] = had.spec; continue; }
     let spec;
     if (c.kind === 'fluor') {
       // As Kestrel's own screen does for a fluorescence channel (src/ui/state/derived.js, defaultSpec):
       // logicle, T from $PnR, M 4.5, A 0, W estimated from the data and kept between 0.3 and 2.
       const ranges = per.map((p) => p.range).filter((r) => r > 1);
       const T = ranges.length ? Math.max(...ranges) : niceCeil(dmax > 0 ? dmax : 262144);
-      const parts = S.samples.map((s) => evenly(col(s, c.name), 40000));
+      const parts = S.samples.map((s) => someOf(s, c.name, 40000));
       const pooled = new Float32Array(parts.reduce((t, p) => t + p.length, 0));
       let o = 0;
       for (const p of parts) { pooled.set(p, o); o += p.length; }
@@ -157,12 +274,13 @@ export function rebuildChannels() {
       // The top of a linear axis comes from the bulk of the events (the 99.9% point, with a little room),
       // not from the single largest one, which would squash the cells into the bottom of the plot.
       // Events beyond it are drawn, and counted, on the edge.
-      const parts = S.samples.map((s) => Array.from(evenly(col(s, c.name), 40000)));
+      const parts = S.samples.map((s) => Array.from(someOf(s, c.name, 40000)));
       const pooled = [].concat(...parts).filter(Number.isFinite).sort((a, b) => a - b);
       const top = pooled.length ? pooled[Math.min(pooled.length - 1, Math.floor(0.999 * pooled.length))] * 1.05 : dmax;
       spec = { type: 'linear', min: c.kind === 'scatter' || !(dmin < 0) ? 0 : -niceCeil(-dmin), max: niceCeil(top > 0 ? Math.min(top, dmax) : dmax) };
     }
     S.specs[c.name] = normalizeSpec(spec);
+    specCache.set(c.name, { key, spec: S.specs[c.name] });
   }
 }
 
@@ -170,11 +288,12 @@ export function rebuildChannels() {
 
 export function scaled(s, ch) {
   const t = tf(ch);
+  const key = `${t.key}|${madeOf(s, ch)}`;
   let c = s.scaledCache.get(ch);
-  if (!c || c.key !== t.key) {
+  if (!c || c.key !== key) {
     const raw = col(s, ch);
     if (!raw) return null;
-    c = { key: t.key, arr: t.scaleArray(raw) };
+    c = { key, arr: t.scaleArray(raw) };
     s.scaledCache.set(ch, c);
   }
   return c.arr;
@@ -401,6 +520,7 @@ export function setup(from) {
   for (let i = Math.max(0, from); i < S.steps.length; i++) {
     const st = S.steps[i];
     suggest(i);
+    st.from = drawnOn(st);
     for (const s of S.samples) {
       if (!s.moved[st.id] || !s.gate[st.id]) { s.gate[st.id] = copyPoly(s.sug[st.id]); s.moved[st.id] = false; }
       setPop(s, i, insideGate(s, st, s.gate[st.id], parentPop(s, i)));
@@ -453,9 +573,40 @@ export function removeGate(i) {
   setup(i);
 }
 
+/** The gates as they stand, as text, so the page can be opened again later and carry on from here. */
+export function saveState() {
+  return JSON.stringify({
+    steps: S.steps.map(({ id, name, x, y, side }) => ({ id, name, x, y, side })), nextId: S.nextId,
+    samples: S.samples.map((s) => ({ name: s.name, gate: s.gate, moved: s.moved })),
+    comp: { mode: S.comp.mode, own: S.comp.own },
+  });
+}
+
+/**
+ * Put back gates kept by saveState. Call it after the files are added and before startOrRefresh, which
+ * then keeps the gates you moved and asks the marmots again for the rest, as it does when files are added.
+ */
+export function restoreState(text) {
+  const st = JSON.parse(text);
+  S.steps = st.steps.map((t) => ({ ...t, kind: '', axis: '' }));
+  S.nextId = st.nextId;
+  if (st.comp) { S.comp.mode = st.comp.mode; S.comp.own = st.comp.own; S.comp.ver++; }
+  S.started = true;
+  for (const was of st.samples) {
+    const s = S.samples.find((t) => t.name === was.name);
+    if (s) { s.gate = was.gate; s.moved = was.moved; }
+  }
+}
+
 /** First load: the usual three gates, where their channels can be found. After that: keep the cascade, drop what no longer fits. */
 export function startOrRefresh() {
+  S.compNote = '';
+  if (S.samples.length && S.comp.mode !== 'off') {   // a file added since may not go with the matrix
+    const why = compBlocks()[S.comp.mode];
+    if (why) { S.comp.mode = 'off'; S.comp.ver++; S.compNote = `Compensation was switched off. ${why}`; }
+  }
   rebuildChannels();
+  if (S.compNote) S.notes.unshift(S.compNote);
   if (!S.samples.length) return;
   if (!S.started) {
     S.started = true;
@@ -505,13 +656,17 @@ function gatedNames(taken) {
  * where it came from and how many events it had before any gating. The new gates are added after the
  * earlier ones.
  */
-function gateKeywords(s, gateNames) {
+function gateKeywords(s, gateNames, comp) {
   const get = keywordGetter(s.parsed.keywords);
   const key = (K) => Object.keys(s.parsed.keywords).find((k) => k.toUpperCase() === K) || K;   // the file's own spelling, so it is replaced, not doubled
   const has = (K) => { const v = get(K); return v !== undefined && v !== null && String(v).trim() !== ''; };
   const out = { [key('MARMOT_GATES')]: has('MARMOT_GATES') ? `${String(get('MARMOT_GATES')).trim()} / ${gateNames}` : gateNames, [key('MARMOT_GATE_ENGINE')]: `Kestrel ${KESTREL_COMMIT}` };
   if (!has('MARMOT_GATED_FROM')) out[key('MARMOT_GATED_FROM')] = s.name;
   if (!has('MARMOT_EVENTS_BEFORE_GATING')) out[key('MARMOT_EVENTS_BEFORE_GATING')] = s.N;
+  if (comp) {
+    out[APPLIED] = comp.text;   // the matrix moves here, where no program looks for one to apply
+    if (has('APPLY COMPENSATION')) out[key('APPLY COMPENSATION')] = 'FALSE';
+  }
   return out;
 }
 
@@ -532,11 +687,12 @@ export async function buildExport(taken = [], progress = () => {}) {
     const name = names[k];
     if (!idx.length) { files.push({ name, skipped: 'No events are inside the last gate, so no file was written.', sample: s.name }); continue; }
     if (!s.file) throw new Error(`The original of ${s.name} is no longer to hand, so its gated file cannot be written. Please load it again.`);
-    const extra = gateKeywords(s, gateNames);
+    const comp = compFor(s);
+    const extra = gateKeywords(s, gateNames, comp);
     progress(`Writing ${s.stem} (${k + 1} of ${S.samples.length})…`);
-    const bytes = await writeGated(s.file, s.layout, idx, extra);
+    const bytes = await writeGated(s.file, s.layout, idx, extra, comp);
     progress(`Checking ${s.stem} (${k + 1} of ${S.samples.length})…`);
-    files.push({ name, body: bytes, sample: s.name, events: idx.length, of: s.N, check: await checkGated(bytes, s.file, s.layout, idx, s.parsed, extra) });
+    files.push({ name, body: bytes, sample: s.name, events: idx.length, of: s.N, check: await checkGated(bytes, s.file, s.layout, idx, s.parsed, extra, comp) });
   }
 
   const round = (p) => p.map((v) => [v[0], v[1]]);
@@ -544,8 +700,9 @@ export async function buildExport(taken = [], progress = () => {}) {
     what: 'MARMOT gate helper (beta). The cascade of gates as drawn, for every sample.',
     written: new Date().toISOString(),
     engine: `Kestrel (MIT), commit ${KESTREL_COMMIT}, used unchanged`,
-    how_membership_is_tested: 'Each gate is a polygon. Its corners are stored in data units. Corners and events are put on the scale given for each axis (Kestrel makeTransform), events beyond the end of an axis are moved onto its edge (scale value limited to 0..1), and the event is in if it lies inside the polygon with straight edges on that scale (Kestrel evaluateGate, even-odd rule). Each gate only sees the events its predecessor kept. No compensation is applied.',
-    samples: S.samples.map((s, k) => ({ file: s.name, events: s.N, gated_file: names[k], events_kept: s.pops[last].length })),
+    how_membership_is_tested: 'Each gate is a polygon. Its corners are stored in data units. Corners and events are put on the scale given for each axis (Kestrel makeTransform), events beyond the end of an axis are moved onto its edge (scale value limited to 0..1), and the event is in if it lies inside the polygon with straight edges on that scale (Kestrel evaluateGate, even-odd rule). Each gate only sees the events its predecessor kept. ' + (compInWords() ? 'The gates were drawn on compensated values, and the gated files hold those values.' : 'No compensation is applied.'),
+    compensation: compInWords() ? { applied: compInWords(), how: 'Compensated values are the stored ones times the inverse of the spillover matrix. Rows are the colours that spill, columns the channels they land in.' } : { applied: 'none' },
+    samples: S.samples.map((s, k) => ({ ...(compInWords() ? { spillover: { names: matrixOf(s).names, matrix: matrixOf(s).matrix } } : {}), file: s.name, events: s.N, gated_file: names[k], events_kept: s.pops[last].length })),
     gates: S.steps.map((st, i) => ({
       order: i + 1, name: st.name, parent: i ? S.steps[i - 1].name : 'All events',
       x: st.x, y: st.y, x_marker: (chan(st.x) || {}).label || '', y_marker: (chan(st.y) || {}).label || '',
@@ -575,7 +732,7 @@ export async function buildExport(taken = [], progress = () => {}) {
   const s0 = S.samples[0];
   const xml = exportGatingML({
     gates: S.steps.map((st, i) => ({ id: st.id, name: st.name, parent: i ? S.steps[i - 1].id : ROOT, type: 'polygon', x: st.x, y: st.y, color: '#2E241C', polygon: s0.gate[st.id] })),
-    transforms: S.specs, compensation: { mode: 'none' }, appName: `MARMOT gate helper (Kestrel ${KESTREL_COMMIT}), gates of ${s0.name}`,
+    transforms: S.specs, compensation: compInWords() ? { mode: 'matrix', matrix: { name: 'Compensation', ...matrixOf(s0) } } : { mode: 'none' }, appName: `MARMOT gate helper (Kestrel ${KESTREL_COMMIT}), gates of ${s0.name}`,
   });
   files.push({ name: 'gates.xml', body: xml, text: true, about: s0.name });
   return files;

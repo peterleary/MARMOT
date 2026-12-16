@@ -6,10 +6,11 @@
   // uploaded by this step.
   import { onMount } from "svelte";
 
-  let { files, ondone, oncancel } = $props();
+  // `state`: the gates as they were left, when they are being changed
+  let { files, state = null, ondone, oncancel } = $props();
 
   // The frame's page looks for this on its parent as soon as it loads
-  window.marmotGate = { get files() { return files; }, done: (result) => ondone(result), cancel: () => oncancel() };
+  window.marmotGate = { get files() { return files; }, get state() { return state; }, done: (result) => ondone(result), cancel: () => oncancel() };
   onMount(() => () => { delete window.marmotGate; });
 </script>
 

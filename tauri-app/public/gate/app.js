@@ -3,7 +3,7 @@
 
 import { polygonToScale } from './vendor/kestrel/src/core/gates.js';
 import { vertexFromScale, translateGeometry, pointInPolygon, distToSegment } from './vendor/kestrel/src/core/gate-geometry.js';
-import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport } from './cyto.js';
+import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport, saveState, restoreState, matrixOf, compBlocks, matricesDiffer, compWaiting, compInWords, setCompMode, editSpill, resetOwn, settleComp, pairView, madeOf, chan } from './cyto.js';
 import { draw, frame, mapper, clearPlotCache } from './plot.js';
 
 const LIVE_COUNT_MAX = 200000;   // above this many cells the percentage waits for you to let go of the mouse
@@ -34,9 +34,8 @@ function plotData(si, big_) {
   const s = S.samples[si], st = S.steps[curStep];
   const tx = tf(st.x), ty = tf(st.y);
   return {
-    big: big_, key: `${si}|${st.id}|${st.x}|${st.y}|${tx.key}|${ty.key}|${parentVer(s, curStep)}`,
+    big: big_, key: `${si}|${st.id}|${st.x}|${st.y}|${tx.key}|${ty.key}|${parentVer(s, curStep)}|${madeOf(s, st.x)}|${madeOf(s, st.y)}`,
     sx: scaled(s, st.x), sy: scaled(s, st.y), idx: parentPop(s, curStep), tx, ty,
-    xTitle: chanLabel(st.x), yTitle: chanLabel(st.y),
   };
 }
 
@@ -58,25 +57,53 @@ function stopDrawing() {
   big.style.cursor = 'default';
 }
 
+/**
+ * Names short enough to read at a glance: what every file's name starts and ends with is left off, up to
+ * a space or a mark, so no word is cut in two. The full name stays in the tooltip.
+ */
+let shorts = [];
+function shortNames(names) {
+  if (names.length < 2) return names.slice();
+  const ends = (list) => {   // how much of the start all names share, back to the last space or mark
+    let n = 0;
+    while (list.every((t) => n < t.length && t[n] === list[0][n])) n++;
+    while (n > 0 && !/[\s_.-]/.test(list[0][n - 1])) n--;
+    return n;
+  };
+  const a = ends(names), rest = names.map((t) => t.slice(a));
+  const b = ends(rest.map((t) => Array.from(t).reverse().join('')));
+  const out = rest.map((t) => t.slice(0, t.length - b));
+  return out.every((t) => t.trim()) && new Set(out).size === new Set(names).size ? out : names.slice();
+}
+const shortOf = (s) => shorts[S.samples.indexOf(s)] || s.stem;
+
 function render() {
   if (drawing) stopDrawing();
   drag = null;
+  if (view !== 'comp') settleComp();   // the gates catch up with the matrix once you leave its page
   const n = S.samples.length;
-  $('status').textContent = n ? `${num(n)} ${n === 1 ? 'file' : 'files'}, ${num(S.samples.reduce((t, s) => t + s.N, 0))} events. Drop more FCS files anywhere on the page to add them.` : 'No FCS files yet. Drop some anywhere on the page.';
+  $('status').textContent = n ? `${num(n)} ${n === 1 ? 'file' : 'files'}, ${num(S.samples.reduce((t, s) => t + s.N, 0))} events` : 'No FCS files yet. Drop some anywhere on the page.';
   const notes = Array.from(turnedAway.values()).concat(S.setupNotes, S.notes);
   $('loadNotes').hidden = !notes.length;
   $('loadNotes').innerHTML = notes.length ? `<ul>${notes.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '';
+  shorts = shortNames(S.samples.map((s) => s.stem));
   if (curStep >= S.steps.length) curStep = Math.max(0, S.steps.length - 1);
   if (cur >= n) cur = Math.max(0, n - 1);
   const none = !n || !S.steps.length;
-  if (none && view === 'summary') view = 'gate';
-  $('steps').innerHTML = !n ? '' : S.steps.map((st, i) => `<button data-i="${i}" aria-pressed="${view === 'gate' && i === curStep}">${i + 1}. ${esc(st.name)}</button>`).join('')
-    + '<button data-add="1" title="Add another gate after the last one">+ Add a gate</button>'
-    + (S.steps.length ? `<button data-sum="1" aria-pressed="${view === 'summary'}">Summary</button>` : '');
-  $('empty').hidden = !none;
+  if ((none && view === 'summary') || (!n && view === 'comp')) view = 'gate';
+  const waiting = compWaiting();
+  $('steps').innerHTML = !n ? '' : `<button data-comp="1" aria-pressed="${view === 'comp'}"${waiting ? ' title="The files carry a matrix that is not applied"' : ''}>Compensation${compInWords() ? ' on' : waiting ? '<span class="dot"></span>' : ''}</button><i></i>` + S.steps.map((st, i) => `<button data-i="${i}" aria-pressed="${view === 'gate' && i === curStep}">${i + 1}. ${esc(st.name)}</button>`).join('<i></i>')
+    + '<button class="add" data-add="1" title="Add another gate after the last one">+ Add a gate</button>';
+  $('comp').hidden = view !== 'comp';
+  $('work').classList.toggle('beside', dock);
+  $('spill').hidden = !dock;
+  $('review').hidden = none || view === 'summary';
+  $('export').hidden = none || view !== 'summary';
+  $('empty').hidden = !none || view === 'comp';
   $('emptyTxt').textContent = !n ? 'Nothing to gate yet.' : 'No gates yet. Press "+ Add a gate" to start your cascade.';
   $('work').hidden = none || view !== 'gate';
   $('summary').hidden = none || view !== 'summary';
+  if (view === 'comp') return renderComp();
   if (none) return;
   if (view === 'summary') return renderSummary();
 
@@ -86,14 +113,12 @@ function render() {
   $('gx').innerHTML = opts(st.x);
   $('gy').innerHTML = opts(st.y);
   $('flip').hidden = st.kind !== 'gap' && st.kind !== 'live';
-  $('samples').innerHTML = S.samples.map((t, i) => {
-    const q = kept(t, curStep);
-    return `<tr class="s${i === cur ? ' sel' : ''}" data-i="${i}"><td>${esc(t.stem)}${t.flag[st.id] && !t.moved[st.id] ? '<span class="dot" title="Please look"></span>' : ''}${t.moved[st.id] ? '<span class="moved">moved</span>' : ''}</td><td class="r">${pct(q.after, q.before)}</td></tr>`;
-  }).join('');
-  $('title').textContent = `${st.name}, ${s.stem}`;
-  $('crumbs').innerHTML = ['All events'].concat(S.steps.slice(0, curStep + 1).map((t) => esc(t.name))).map((t, i, a) => (i === a.length - 1 ? `<b>${t}</b>` : t)).join(' &rsaquo; ');
+  $('title').textContent = `in ${shortOf(s)}`;
+  $('title').title = s.name;
   $('keptPct').textContent = pct(k.after, k.before);
   $('keptTxt').textContent = `of ${parent}, ${num(k.after)} of ${num(k.before)}`;
+  $('dock').setAttribute('aria-pressed', String(dock));
+  $('dock').hidden = !matrixOf(s) && !!compBlocks().own;
   const note = $('note'), msg = s.flag[st.id];
   if (msg && !s.moved[st.id]) { note.className = 'note warn'; note.textContent = msg; } else {
     note.className = 'note ok';
@@ -105,56 +130,231 @@ function render() {
       : "The marmots put the gate's edge in the gap between the two clouds of this sample.";
   }
   drawBig();
+  const scrolled = [$('minis').scrollTop, $('minis').scrollLeft];
   $('minis').innerHTML = S.samples.map((t, i) => {
     const q = kept(t, curStep);
-    return `<button class="mini${i === cur ? ' sel' : ''}" data-i="${i}"><span class="mh"><b>${esc(t.stem)}</b><span>${pct(q.after, q.before)}</span></span><canvas></canvas></button>`;
+    return `<button class="mini${i === cur ? ' sel' : ''}" data-i="${i}" title="${esc(t.name)}" aria-pressed="${i === cur}"><canvas></canvas><span class="mh"><b>${esc(shorts[i])}</b>${t.moved[st.id] ? '<i class="dot mine" title="You changed it"></i>' : t.flag[st.id] ? '<i class="dot" title="Please look"></i>' : ''}<span>${pct(q.after, q.before)}</span></span></button>`;
   }).join('');
+  [$('minis').scrollTop, $('minis').scrollLeft] = scrolled;
   document.querySelectorAll('#minis canvas').forEach((cv, i) => {
     const d = plotData(i, false), t = S.samples[i];
     d.poly = polygonToScale(t.gate[st.id], d.tx, d.ty);
     draw(cv, d);
   });
+  if (dock) renderSpill();
 }
 
 function renderSummary() {
-  const steps = S.steps, T = new Array(steps.length + 1).fill(0), warn = [], last = steps[steps.length - 1];
+  const steps = S.steps, T = new Array(steps.length + 1).fill(0), last = steps[steps.length - 1];
   $('sumHeadRow').innerHTML = '<th>Sample</th><th class="r">Events</th>' + steps.map((st) => `<th class="r">${esc(st.name)}</th>`).join('') + '<th class="r">Kept</th><th></th>';
+  const shares = S.samples.map((s) => (s.N ? kept(s, steps.length - 1).after / s.N : 0));
+  const most = Math.max(...shares) || 1, usual = shares.slice().sort((a, b) => a - b)[shares.length >> 1];
   $('sumBody').innerHTML = S.samples.map((s) => {
     const q = steps.map((st, i) => kept(s, i)), fin = q[q.length - 1].after, share = s.N ? fin / s.N : 0;
     T[0] += s.N;
     q.forEach((v, i) => { T[i + 1] += v.after; });
-    if (share < 0.4) warn.push(`${s.stem} keeps only ${pct(fin, s.N)} of its events`);
-    const fl = steps.filter((st) => s.flag[st.id] && !s.moved[st.id]).length;
-    return `<tr><td>${esc(s.stem)}${fl ? '<span class="dot" title="A gate the marmots were unsure of"></span>' : ''}</td><td class="r">${num(s.N)}</td>`
-      + q.map((v) => `<td class="r">${pct(v.after, v.before)}</td>`).join('')
-      + `<td class="r"><b>${num(fin)}</b> (${pct(fin, s.N)})</td><td><div class="bar"><i style="width:${100 * share}%"></i></div></td></tr>`;
+    return `<tr><td title="${esc(s.name)}">${esc(shortOf(s))}</td><td class="r">${num(s.N)}</td>`
+      + q.map((v, i) => `<td class="r">${s.flag[steps[i].id] && !s.moved[steps[i].id] ? '<i class="dot" title="The marmots were unsure of this gate"></i>' : ''}${pct(v.after, v.before)}</td>`).join('')
+      + `<td class="r"><b>${num(fin)}</b> (${pct(fin, s.N)})</td><td><div class="bar"><i style="width:${100 * share / most}%"></i></div></td></tr>`;
   }).join('');
   const F = T[T.length - 1];
   $('sumFoot').innerHTML = `<td>All samples</td><td class="r">${num(T[0])}</td>` + steps.map((st, i) => `<td class="r">${pct(T[i + 1], T[i])}</td>`).join('') + `<td class="r">${num(F)} (${pct(F, T[0])})</td><td></td>`;
-  $('sumHead').innerHTML = `<b>${num(F)}</b> cells (${esc(last.name)}) go on to MARMOT`;
-  const open = S.samples.flatMap((s) => steps.filter((st) => s.flag[st.id] && !s.moved[st.id]).map((st) => `${s.stem} (${st.name})`));
-  const lines = [];
-  if (open.length) lines.push(`Gates the marmots were unsure of are ${open.join(', ')}. Looking at them is enough. You don't have to move them.`);
-  if (warn.length) lines.push(`${warn.join('; ')}. Worth knowing before comparing conditions.`);
+  $('sumHead').innerHTML = `<b>${num(F)}</b> cells (${esc(last.name)}) go on to MARMOT${compInWords() ? ', compensated' : ''}`;
+  const lines = [], some = (list) => (list.length > 4 ? `${list.slice(0, 3).join(', ')} and ${list.length - 3} more` : list.join(', '));
+  if (compWaiting()) lines.push('<b>Compensation.</b> Your files carry a compensation matrix that is not applied. <button class="lnk" data-comp="1">Show me</button>');
+  steps.forEach((st, i) => {
+    const who = S.samples.filter((s) => s.flag[st.id] && !s.moved[st.id]).map(shortOf);
+    if (who.length) lines.push(`<b>${esc(st.name)}.</b> The marmots were unsure of this gate in ${who.length === S.samples.length ? (who.length === 1 ? 'this sample' : 'every sample') : esc(some(who))}. A look is enough, you don't have to move it. <button class="lnk" data-i="${i}">Show me</button>`);
+  });
+  const empty = S.samples.filter((s, i) => !shares[i]).map(shortOf), low = S.samples.filter((s, i) => shares[i] && shares[i] < usual / 2).map(shortOf);
+  if (empty.length) lines.push(`<b>No cells left.</b> Nothing is inside the last gate in ${esc(some(empty))}, so ${empty.length === 1 ? 'it goes' : 'they go'} no further.`);
+  if (low.length) lines.push(`<b>Fewer cells than the others.</b> ${esc(some(low))} ${low.length === 1 ? 'keeps' : 'keep'} less than half the usual share of cells (${pct(usual, 1)}). Worth knowing before comparing conditions.`);
   $('sumWarn').hidden = !lines.length;
-  $('sumWarn').textContent = lines.join(' ');
+  $('sumWarn').innerHTML = lines.map((t) => `<p>${t}</p>`).join('');
   const r = $('result');
   r.hidden = !exported;
   if (exported) r.innerHTML = exported;
 }
 
+// ---------------------------------------------------------------- compensation
+
+let pair = null;   // { from, into }: the square of the matrix on show
+let dock = false, listed = '', showAll = false;   // dock: the list of spills stays beside the gates
+const shortChan = (name) => { const c = chan(name); return (c && c.label) || name; };
+const per = (v) => { const t = Math.round(v * 1e4) / 100; return Object.is(t, -0) ? 0 : t; };
+
+function renderModes(why) {
+  for (const b of document.querySelectorAll('[data-mode]')) {
+    const k = b.dataset.mode;
+    b.setAttribute('aria-pressed', String(k === S.comp.mode));
+    b.disabled = k !== 'off' && !!why[k];
+    b.title = why[k] || '';
+  }
+  for (const b of document.querySelectorAll('[data-undo]')) b.hidden = !S.comp.own;
+}
+
+function renderComp() {
+  const s = S.samples[cur], mode = S.comp.mode, why = compBlocks(), m = matrixOf(s);
+  renderModes(why);
+  $('cWhich').textContent = mode === 'own' ? 'One matrix for every sample' : m ? `The matrix in ${shortOf(s)}` : '';
+  $('cSay').textContent = why.own && why.file ? `${why.file} The marmots leave the values as they are.`
+    : mode === 'own' ? 'Your own matrix is applied to every sample. Your original files are not changed.'
+    : mode === 'file' ? `The matrix saved in each file is applied to that file.${matricesDiffer() ? ' The files do not all carry the same one, so each sample gets its own.' : ''}`
+    : why.file ? `${why.file} Nothing is applied. You can still make a matrix of your own.`
+    : 'Your files carry a matrix, and nothing has applied it yet. Compare the two plots for a few pairs, then choose. If you change a number, your matrix is used for every sample.';
+  const has = !!m && m.names.length > 1;
+  $('matrix').parentElement.hidden = !has;
+  $('comp').lastElementChild.hidden = !has;
+  $('comp').classList.toggle('bare', !has);
+  if (!has) return;
+
+  const names = m.names, at = (n) => names.indexOf(n);
+  if (!pair || at(pair.from) < 0 || at(pair.into) < 0 || pair.from === pair.into) {   // start at the biggest spill
+    let best = -1;
+    m.matrix.forEach((r, i) => r.forEach((v, j) => { if (i !== j && Math.abs(v) > best) { best = Math.abs(v); pair = { from: names[i], into: names[j] }; } }));
+  }
+  const f = at(pair.from), t = at(pair.into);
+  const { on, off } = fitMatrix(m, f, t);   // the colours on show, counted along the matrix
+  $('matrix').innerHTML = `<colgroup><col>${on.map(() => '<col>').join('')}</colgroup><thead><tr><th></th>${on.map((j) => `<th class="${j === t ? 'on' : ''}" title="${esc(chanLabel(names[j]))}"><span>${esc(shortChan(names[j]))}</span></th>`).join('')}</tr></thead><tbody>`
+    + on.map((i) => `<tr><th class="${i === f ? 'on' : ''}" title="${esc(chanLabel(names[i]))}">${esc(shortChan(names[i]))}</th>${on.map((j) => { const v = m.matrix[i][j]; return i === j ? '<td class="me"></td>'
+      : `<td data-f="${i}" data-t="${j}" class="${i === f && j === t ? 'sel' : ''}${Math.abs(v) >= 0.0995 ? ' long' : ''}" style="${tint(v)}" title="${esc(`${shortChan(names[i])} into ${shortChan(names[j])}, ${per(v)}%`)}">${v ? per(v).toFixed(1).replace('-', '−') : ''}</td>`; }).join('')}</tr>`).join('') + '</tbody>';
+  $('cHidden').hidden = !off && !showAll;
+  $('cHidden').textContent = showAll ? 'Hide the colours without spill' : `Show the ${off} ${off === 1 ? 'colour' : 'colours'} without spill too`;
+  const opts = (sel) => names.map((n) => `<option value="${esc(n)}"${n === sel ? ' selected' : ''} title="${esc(chanLabel(n))}">${esc(shortChan(n))}</option>`).join('');
+  $('cFrom').innerHTML = opts(pair.from);
+  $('cInto').innerHTML = opts(pair.into);
+  $('cWho').innerHTML = S.samples.map((x, i) => `<option value="${i}"${i === cur ? ' selected' : ''}>${esc(shortOf(x))}</option>`).join('');
+  $('cVal').value = per(m.matrix[f][t]);
+  $('cVal').disabled = !!compBlocks().own;
+  $('cAfterCap').textContent = mode === 'off' ? 'Compensated, if you apply the matrix' : 'Compensated';
+  const v = pairView(s, pair.from, pair.into);
+  for (const [id, d] of [['cBefore', v.before], ['cAfter', v.after]]) {
+    draw($(id), { big: true, key: `${id}|${cur}|${s.name}|${pair.from}|${pair.into}|${v.tx.key}|${v.ty.key}|${id === 'cAfter' ? madeOf(s, pair.from, true) + madeOf(s, pair.into, true) : ''}`, sx: d[0], sy: d[1], idx: s.root, tx: v.tx, ty: v.ty });
+  }
+  $('cNote').className = 'note ok';
+  $('cNote').textContent = `${shortChan(pair.from)} runs across, ${shortChan(pair.into)} up. When the number is right, cells bright for ${shortChan(pair.from)} alone sit level with the dim ones. If they climb to the right there is spill left, and if they dip too much was taken away.`;
+}
+
+const tint = (v) => (v ? `background:rgba(${v > 0 ? '192,98,43' : '46,125,121'},${(0.08 + 0.47 * Math.sqrt(Math.min(1, Math.abs(v) / 0.1))).toFixed(3)})` : '');
+
+/**
+ * The whole matrix in view, every number in its square. The squares are as big as the window allows, the plots
+ * sit beside it if there is room and below it if not. If a big panel still does not fit, the colours that
+ * neither spill nor are spilt into are left out, and a button brings them back.
+ */
+function fitMatrix(m, f, t) {
+  const SQ = 24, NAMES = 78, page = $('comp'), W = page.clientWidth, EDGE = 34;
+  let on = m.names.map((_, i) => i);
+  const need = (n) => NAMES + SQ * n + EDGE;
+  if (need(on.length) > W - 16 && !showAll) on = on.filter((i) => i === f || i === t || m.matrix.some((r, k) => k !== i && (r[i] || m.matrix[i][k])));
+  const n = on.length, beside = W - need(n) - 14 >= 340;
+  page.classList.toggle('below', !beside);
+  const w = Math.min(38, Math.max(SQ, ((beside ? Math.min(W * 0.66, W - 354) : W - 16) - NAMES - EDGE) / n));
+  page.style.gridTemplateColumns = beside ? `${NAMES + w * n + EDGE}px minmax(0, 1fr)` : '';
+  const tbl = $('matrix'), top = 70, H = beside ? tbl.parentElement.clientHeight : window.innerHeight - 205;   // 205: what stands above it
+  tbl.style.width = `${NAMES + w * n}px`;
+  tbl.style.setProperty('--w', `${w}px`);
+  tbl.style.setProperty('--names', `${NAMES}px`);
+  tbl.style.setProperty('--top', `${top}px`);
+  tbl.style.setProperty('--h', `${Math.min(24, Math.max(14, (H - top - 2) / n))}px`);
+  return { on, off: m.names.length - n };
+}
+
+// The list beside a gate: what spills into its two channels, biggest first, each number there to be changed
+function renderSpill(again = false) {
+  const s = S.samples[cur], st = S.steps[curStep], m = matrixOf(s), why = compBlocks();
+  renderModes(why);
+  const key = [st.x, st.y, cur, S.comp.mode, S.comp.own ? 1 : 0].join('|');
+  if (key === listed && !again) return;   // the rows keep their places while you work on them
+  listed = key;
+  if (!m) { $('spillList').innerHTML = `<p class="caveat">${esc(why.own ? `${why.own} The marmots leave the values as they are.` : `${why.file} You can still make a matrix of your own.`)}</p>`; return; }
+  $('spillList').innerHTML = [st.x, st.y].map((ch) => {
+    const t = m.names.indexOf(ch);
+    if (t < 0) return `<h3>${esc(shortChan(ch))}</h3><p class="caveat">Not in the matrix, so nothing is taken out of it.</p>`;
+    const rows = m.names.map((n, i) => ({ n, i, v: m.matrix[i][t] })).filter((r) => r.i !== t);
+    const put = rows.filter((r) => r.v).sort((a, b) => Math.abs(b.v) - Math.abs(a.v)), rest = rows.filter((r) => !r.v);
+    return `<h3>Into ${esc(shortChan(ch))}</h3>${put.map((r) => spillRow(r.n, ch, r.v)).join('')}${put.length ? '' : '<p class="caveat">Nothing yet.</p>'}`
+      + (why.own ? '' : `<select class="more" data-into="${esc(ch)}" aria-label="Add a colour that spills into ${esc(shortChan(ch))}"><option value="">+ Add a colour</option>${rest.map((r) => `<option value="${esc(r.n)}">${esc(shortChan(r.n))}</option>`).join('')}</select>`);
+  }).join('');
+}
+const spillRow = (from, into, v) => `<label class="srow"><span title="${esc(chanLabel(from))}">${esc(shortChan(from))}</span><input type="number" step="0.1" value="${per(v)}" data-from="${esc(from)}" data-into="${esc(into)}" style="${tint(v)}"${compBlocks().own ? ' disabled' : ''}>%</label>`;
+
+/** A number was typed: put it in the matrix. Returns what is wrong with it, or ''. */
+function takeSpill(from, into, v) {
+  if (!Number.isFinite(v)) return 'That is not a number, so the matrix is as it was.';
+  try { editSpill(from, into, v / 100, S.samples[cur]); } catch (err) { return 'With that number the matrix can no longer be worked out, so it is as it was.'; }
+  exported = null;
+  listed = [S.steps[curStep]?.x, S.steps[curStep]?.y, cur, 'own', 1].join('|');
+  return '';
+}
+
+const compDo = (fn, where) => safe((e) => { exported = null; fn(e); render(); }, where);
+document.querySelectorAll('[data-mode], [data-undo]').forEach((el) => el.addEventListener('click', compDo((e) => {
+  const b = e.target.closest('button');
+  if (b && b.dataset.mode) setCompMode(b.dataset.mode, S.samples[cur]);
+  else if (b && b.dataset.undo) { resetOwn(); listed = ''; }
+}, 'changing the compensation')));
+$('cHidden').addEventListener('click', safe(() => { showAll = !showAll; render(); }, 'showing every colour'));
+$('matrix').addEventListener('click', compDo((e) => { const c = e.target.closest('td[data-f]'), m = matrixOf(S.samples[cur]); if (c) pair = { from: m.names[+c.dataset.f], into: m.names[+c.dataset.t] }; }, 'choosing a pair'));
+for (const [id, k, o] of [['cFrom', 'from', 'into'], ['cInto', 'into', 'from']]) {
+  $(id).addEventListener('change', compDo((e) => { const was = pair[k]; pair[k] = e.target.value; if (pair[o] === pair[k]) pair[o] = was; }, 'choosing a pair'));
+}
+$('cWho').addEventListener('change', compDo((e) => { cur = +e.target.value; }, 'choosing a sample'));
+// The plots and the gates follow while you type or hold an arrow key, at most once per repaint
+let queued = 0;
+const live = (el, where, from, into) => {
+  el.addEventListener('input', safe((e) => {
+    const box = e.target;
+    if (queued || box.type !== 'number') return;
+    queued = setTimeout(safe(() => {
+      queued = 0;
+      if (!Number.isFinite(box.valueAsNumber) || takeSpill(from(box), into(box), box.valueAsNumber)) return;   // the note comes when you are done typing
+      const typed = box.value;
+      render();
+      if (box.value !== typed) box.value = typed;   // "1." on its way to "1.5"
+    }, 'following the matrix'), 30);
+  }, 'changing the matrix'));
+  el.addEventListener('change', safe((e) => {
+    const box = e.target;
+    if (box.type !== 'number') return;
+    clearTimeout(queued);
+    queued = 0;
+    const bad = takeSpill(from(box), into(box), box.valueAsNumber), m = matrixOf(S.samples[cur]);
+    render();
+    if (m) { const v = m.matrix[m.names.indexOf(from(box))][m.names.indexOf(into(box))]; box.value = per(v); if (box.dataset.from) box.style.cssText = tint(v); }
+    $(where).hidden = !bad;
+    $(where).textContent = bad;
+  }, 'changing the matrix'));
+};
+live($('cVal'), 'cBad', () => pair.from, () => pair.into);
+live($('spillList'), 'spillBad', (b) => b.dataset.from, (b) => b.dataset.into);
+$('spillList').addEventListener('change', safe((e) => {   // another colour for the list, to be given its number
+  const p = e.target;
+  if (!p.classList.contains('more') || !p.value) return;
+  p.insertAdjacentHTML('beforebegin', spillRow(p.value, p.dataset.into, 0));
+  p.querySelector(`option[value="${CSS.escape(p.value)}"]`).remove();
+  p.value = '';
+  p.previousElementSibling.querySelector('input').select();
+}, 'adding a colour'));
+$('spillAll').addEventListener('click', safe(() => { view = 'comp'; const m = matrixOf(S.samples[cur]), st = S.steps[curStep]; if (m && m.names.includes(st.x) && m.names.includes(st.y)) pair = { from: st.x, into: st.y }; render(); }, 'showing the matrix'));
+$('dock').addEventListener('click', safe(() => { dock = !dock; listed = ''; render(); }, 'showing the spills'));
+
 function changed(list) { exported = null; commitGate(curStep, list); render(); }
 
 // ---------------------------------------------------------------- buttons and pickers
 
+$('helpBtn').addEventListener('click', () => { const h = $('help'); h.hidden = !h.hidden; $('helpBtn').setAttribute('aria-expanded', String(!h.hidden)); });
+
 $('steps').addEventListener('click', safe((e) => {
   const b = e.target.closest('button');
   if (!b) return;
-  if (b.dataset.add) { exported = null; addGate(); curStep = S.steps.length - 1; view = 'gate'; }
-  else if (b.dataset.sum) view = 'summary';
+  if (b.dataset.comp) view = 'comp';
+  else if (b.dataset.add) { exported = null; addGate(); curStep = S.steps.length - 1; view = 'gate'; }
   else { view = 'gate'; curStep = +b.dataset.i; }
   render();
 }, 'changing gate'));
+$('sumWarn').addEventListener('click', safe((e) => { const b = e.target.closest('button'); if (b) { if (b.dataset.comp) view = 'comp'; else { view = 'gate'; curStep = +b.dataset.i; } render(); window.scrollTo(0, 0); } }, 'showing the gate'));
+$('review').addEventListener('click', safe(() => { view = 'summary'; render(); window.scrollTo(0, 0); }, 'showing the summary'));
 $('gname').addEventListener('change', safe((e) => { exported = null; S.steps[curStep].name = e.target.value.trim() || 'Gate'; render(); }, 'renaming the gate'));
 function repoint(axis, value) {
   const st = S.steps[curStep], other = axis === 'x' ? 'y' : 'x';
@@ -175,7 +375,6 @@ $('flip').addEventListener('click', safe(() => {
   render();
 }, 'flipping the gate'));
 $('remove').addEventListener('click', safe(() => { exported = null; removeGate(curStep); curStep = Math.min(curStep, Math.max(0, S.steps.length - 1)); render(); }, 'removing the gate'));
-$('samples').addEventListener('click', safe((e) => { const r = e.target.closest('tr.s'); if (r) { cur = +r.dataset.i; render(); } }, 'choosing a sample'));
 $('minis').addEventListener('click', safe((e) => { const b = e.target.closest('.mini'); if (b) { cur = +b.dataset.i; render(); } }, 'choosing a sample'));
 $('reset').addEventListener('click', safe(() => { const s = S.samples[cur], id = S.steps[curStep].id; s.gate[id] = copyPoly(s.sug[id]); changed([s]); }, "going back to the marmots' gate"));
 $('toAll').addEventListener('click', safe(() => { const id = S.steps[curStep].id, p = S.samples[cur].gate[id]; S.samples.forEach((s) => { s.gate[id] = copyPoly(p); }); changed(S.samples); }, 'copying the gate'));
@@ -330,6 +529,8 @@ $('export').addEventListener('click', safe(async () => {
     const result = {
       files: gated.map((f) => ({ name: f.name, from: f.sample, bytes: f.body, events: f.events, of: f.of })),
       skipped, gates: S.steps.map((st) => st.name), gatesJson: text('gates.json'), gatesXml: text('gates.xml'),
+      state: saveState(), originals: S.samples.map((s) => s.file),   // to come back and change the gates later
+      compensation: compInWords(),
       failed: Array.from(unread),   // not gated: MARMOT's page names them, as they are still in its list
     };
     if (bridge) return bridge.done(result);
@@ -351,7 +552,7 @@ if (bridge) {
 
 // ---------------------------------------------------------------- loading
 
-async function loadFiles(files) {   // File objects, read one at a time so only one is held as raw bytes
+async function loadFiles(files, state = null) {   // File objects, read one at a time so only one is held as raw bytes
   const failed = [];
   for (const f of files) {
     $('status').textContent = `Reading ${f.name}…`;
@@ -367,13 +568,14 @@ async function loadFiles(files) {   // File objects, read one at a time so only 
   }
   exported = null;
   clearPlotCache();
+  if (state && S.samples.length) restoreState(state);
   startOrRefresh();
   render();
   for (const e of failed) window.showError(e, 'reading a file');
 }
 
 async function start() {
-  if (bridge && bridge.files && bridge.files.length) return loadFiles(bridge.files);
+  if (bridge && bridge.files && bridge.files.length) return loadFiles(bridge.files, bridge.state);
   render();
 }
 

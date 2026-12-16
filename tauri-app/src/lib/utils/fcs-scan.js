@@ -150,7 +150,7 @@ function autoFillMarkers(peeked, sourceFile) {
     const totalNames = includeNames.length + excludeNames.length;
     return {
       kind: "info",
-      text: `Detected ${totalNames} channels in ${sourceFile}, but the Study Data marker column already has entries — not overwriting.`,
+      text: `Found ${totalNames} channels in ${sourceFile}. Your marker list was already filled in, so the marmots left it as it was.`,
     };
   }
   return null;

@@ -92,6 +92,8 @@ pub struct FcsSummary {
     pub markers: Vec<FcsMarker>,
     pub n_cells: u64,
     pub n_params: u32,
+    /// Compensated in Gate first, which keeps the matrix it applied here
+    pub gate_compensated: bool,
 }
 
 /// Same parse as `peek_fcs_markers` but also extracts `$TOT`. Used by the
@@ -105,7 +107,7 @@ pub fn read_fcs_summary(path: &str) -> Result<FcsSummary, String> {
         .parse()
         .map_err(|e: std::num::ParseIntError| format!("bad $TOT: {}", e))?;
     let markers = markers_from_kv(&kv, par);
-    Ok(FcsSummary { markers, n_cells, n_params: par as u32 })
+    Ok(FcsSummary { markers, n_cells, n_params: par as u32, gate_compensated: kv.contains_key("MARMOT_COMPENSATION") })
 }
 
 /// Parse the TEXT segment of an FCS 2.0/3.0/3.1 file and return one entry

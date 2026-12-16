@@ -12,12 +12,17 @@ const wanted = derived([metadata, fcsFolder, uploadedFcs], ([$m, $f, $up]) => {
   const fd = $m.file_data, fi = fd.headers.indexOf("file_name");
   // Only files that are on the server: a file the sheet lists but that is not
   // uploaded yet has no count, and must not be remembered as unreadable
-  return { folder: $f, files: fd.rows.map((r) => (r[fi] || "").trim()).filter((f) => f && $up.includes(f)) };
+  return { folder: $f, up: $up, files: fd.rows.map((r) => (r[fi] || "").trim()).filter((f) => f && $up.includes(f)) };
 });
 
-wanted.subscribe(({ folder, files }) => {
+wanted.subscribe(({ folder, up, files }) => {
   // a different upload folder holds different files, whatever their names
   if (folder !== lastFolder) { lastFolder = folder; lastKey = ""; fileCells.set({}); }
+  // a file that has gone from the server may come back with other cells in it
+  if (Object.keys(get(fileCells)).some((f) => !up.includes(f))) {
+    lastKey = "";
+    fileCells.update((h) => Object.fromEntries(Object.entries(h).filter(([f]) => up.includes(f))));
+  }
   if (!folder || !files.length) return;
   const have = get(fileCells);
   const missing = files.filter((f) => !(f in have));

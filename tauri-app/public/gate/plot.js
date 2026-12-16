@@ -3,6 +3,13 @@
 // caller gets from Kestrel's transforms.
 
 const RAMP = ['#1B3A8C', '#1E78C8', '#22B2B8', '#58C456', '#E6D43A', '#F08A24', '#D62F1F'];   // sparse to dense
+// the same colours in finer steps, so that crowded and sparse run into each other smoothly
+const SHADES = Array.from({ length: 36 }, (_, i) => {
+  const t = (i / 35) * (RAMP.length - 1), a = Math.min(RAMP.length - 2, Math.floor(t)), f = t - a;
+  const rgb = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16));
+  const u = rgb(RAMP[a]), v = rgb(RAMP[a + 1]);
+  return `rgb(${u.map((c, k) => Math.round(c + f * (v[k] - c))).join(',')})`;
+});
 const MAX_POINTS = 50000;   // events drawn per plot. Counts never use this, only the picture does.
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -13,7 +20,7 @@ export function clearPlotCache() { cache.clear(); }
 
 export function frame(cv, big) {
   const w = cv.clientWidth, h = cv.clientHeight;
-  const pad = big ? { l: 62, r: 16, t: 12, b: 42 } : { l: 4, r: 4, t: 4, b: 4 };
+  const pad = big ? { l: 46, r: 8, t: 8, b: 24 } : { l: 4, r: 4, t: 4, b: 4 };
   return { w, h, pad, W: Math.max(1, w - pad.l - pad.r), H: Math.max(1, h - pad.t - pad.b) };
 }
 
@@ -38,6 +45,17 @@ function pickTicks(t, toPx, minGap) {
   return { marks: all.map((k) => ({ p: toPx(k.s), major: k.major })), labelled };
 }
 
+/** Each square's count averaged with its neighbours', for the colours only. */
+function blur(a, w, h) {
+  const out = new Float32Array(a.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let t = 0, n = 0;
+    for (let j = Math.max(0, y - 1); j <= Math.min(h - 1, y + 1); j++) for (let i = Math.max(0, x - 1); i <= Math.min(w - 1, x + 1); i++) { t += a[j * w + i]; n++; }
+    out[y * w + x] = t / n;
+  }
+  return out;
+}
+
 function buildBase(d, f, dpr) {
   const off = document.createElement('canvas');
   off.width = Math.max(1, Math.round(f.w * dpr));
@@ -49,22 +67,25 @@ function buildBase(d, f, dpr) {
 
   // the cells: each one a small square, coloured by how crowded its neighbourhood is
   const total = d.idx.length, n = Math.min(total, MAX_POINTS), step = total / (n || 1);
-  const gx = d.big ? 110 : 44, gy = d.big ? 80 : 30, sz = d.big ? 2 : 1.4;
-  const bins = new Uint32Array(gx * gy), bin = new Int32Array(n), px = new Float32Array(n), py = new Float32Array(n);
-  let top = 1;
+  const gx = d.big ? 180 : 60, gy = d.big ? 130 : 45, sz = d.big ? 2 : 1.4;
+  let bins = new Float32Array(gx * gy);
+  const bin = new Int32Array(n), px = new Float32Array(n), py = new Float32Array(n);
   for (let k = 0; k < n; k++) {
     const i = d.idx[n === total ? k : Math.floor(k * step)];
     const u = c01(d.sx[i]), v = c01(d.sy[i]);   // beyond the end of an axis: piled up on its edge
     const b = Math.min(gy - 1, Math.floor((1 - v) * gy)) * gx + Math.min(gx - 1, Math.floor(u * gx));
     bin[k] = b;
-    if (++bins[b] > top) top = bins[b];
+    bins[b]++;
     px[k] = Math.min(f.pad.l + f.W - sz, f.pad.l + u * f.W);
     py[k] = Math.min(f.pad.t + f.H - sz, f.pad.t + (1 - v) * f.H);
   }
+  bins = blur(blur(bins, gx, gy), gx, gy);
+  let top = 0;
+  for (let k = 0; k < bins.length; k++) if (bins[k] > top) top = bins[k];
   const level = new Uint8Array(n);
-  for (let k = 0; k < n; k++) level[k] = Math.min(RAMP.length - 1, Math.floor(Math.pow(bins[bin[k]] / top, 0.45) * RAMP.length));
-  for (let lvl = 0; lvl < RAMP.length; lvl++) {
-    x.fillStyle = RAMP[lvl];
+  for (let k = 0; k < n; k++) level[k] = Math.min(SHADES.length - 1, Math.floor(Math.pow(bins[bin[k]] / top, 0.45) * SHADES.length));
+  for (let lvl = 0; lvl < SHADES.length; lvl++) {
+    x.fillStyle = SHADES[lvl];
     for (let k = 0; k < n; k++) if (level[k] === lvl) x.fillRect(px[k], py[k], sz, sz);
   }
   x.strokeStyle = css('--line2');
@@ -82,15 +103,6 @@ function buildBase(d, f, dpr) {
     for (const k of xt.labelled) x.fillText(k.label, k.p, f.pad.t + f.H + 17);
     x.textAlign = 'right';
     for (const k of yt.labelled) x.fillText(k.label, f.pad.l - 8, k.p + 4);
-    x.textAlign = 'center';
-    x.fillStyle = css('--muted');
-    x.font = `13px ${FONT}`;
-    x.fillText(d.xTitle, f.pad.l + f.W / 2, f.h - 6);
-    x.save();
-    x.translate(13, f.pad.t + f.H / 2);
-    x.rotate(-Math.PI / 2);
-    x.fillText(d.yTitle, 0, 0);
-    x.restore();
   }
   return off;
 }
@@ -102,13 +114,15 @@ function trace(x, pts, m) {
 function handle(x, m, p, fill) {
   const hx = m.X(c01(p[0])), hy = m.Y(c01(p[1]));   // a corner beyond the axis shows its handle on the edge
   x.fillStyle = fill;
-  x.fillRect(hx - 4.5, hy - 4.5, 9, 9);
-  x.strokeRect(hx - 4.5, hy - 4.5, 9, 9);
+  x.beginPath();
+  x.arc(hx, hy, 5, 0, 2 * Math.PI);
+  x.fill();
+  x.stroke();
 }
 
 /**
  * Draw one plot.
- * d: { big, key, sx, sy, idx, tx, ty, xTitle, yTitle,        the cells (scale values, parent event numbers, Kestrel transforms)
+ * d: { big, key, sx, sy, idx, tx, ty, the cells (scale values, parent event numbers, Kestrel transforms)
  *      poly, sug, label,                                     the gate and the marmots' suggestion, corners as scale values
  *      sketch: { pts, mouse } }                              a gate being drawn by hand (instead of poly)
  */
@@ -129,7 +143,7 @@ export function draw(cv, d) {
   }
   x.drawImage(base, 0, 0);
   x.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const m = mapper(f), ink = css('--ink');
+  const m = mapper(f), ink = css('--teal-dk');
 
   if (d.sketch) {
     const pts = d.sketch.pts;
@@ -159,7 +173,7 @@ export function draw(cv, d) {
   }
   trace(x, d.poly, m);
   x.closePath();
-  x.fillStyle = 'rgba(46,36,28,0.05)';
+  x.fillStyle = 'rgba(46,125,121,0.07)';
   x.fill();
   x.strokeStyle = ink;
   x.lineWidth = d.big ? 2 : 1.3;
@@ -178,12 +192,11 @@ export function draw(cv, d) {
       x.textAlign = 'center';
       const tw = x.measureText(d.label).width + 14;
       const lx = Math.min(f.pad.l + f.W - tw / 2 - 4, Math.max(f.pad.l + tw / 2 + 4, cx));
-      x.fillStyle = 'rgba(255,255,255,0.92)';
-      x.fillRect(lx - tw / 2, ty - 16, tw, 22);
-      x.strokeStyle = css('--line2');
-      x.lineWidth = 1;
-      x.strokeRect(lx - tw / 2 + 0.5, ty - 15.5, tw - 1, 21);
+      x.beginPath();
+      x.roundRect(lx - tw / 2, ty - 16, tw, 22, 6);
       x.fillStyle = ink;
+      x.fill();
+      x.fillStyle = '#fff';
       x.fillText(d.label, lx, ty);
     }
   }
