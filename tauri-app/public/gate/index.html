@@ -17,7 +17,7 @@
   </header>
   <div class="card help" id="help" hidden>
     <div><b>What this is for</b><p>Unmixed FCS files that have not been gated yet. The marmots draw gates on every sample, on the plots you know from FlowJo. Start from the usual three or build your own cascade. Each gate works on what the one before it kept, so when you change a gate, everything after it follows.</p></div>
-    <div><b>On the plot</b><p>Drag a corner to reshape the gate, or drag inside it to move it. Double-click an edge to add a corner, and a corner to remove it. "Draw my own gate" starts from an empty plot. Click to place each corner, then click the first one again to close it. Cells beyond the end of an axis are piled up on its edge, and a gate that reaches the edge takes them in.</p><p><span id="flyHelp"></span> fly through the markers, with Shift for the other axis. That only looks. Your gate stays where it is until you draw on the pair in view. Esc goes back.</p><p><span id="undoHelp"></span> undoes the last thing you did. The arrow beside Undo lists everything, and takes you back to any point.</p></div>
+    <div><b>On the plot</b><p>Drag a corner to reshape the gate, or drag inside it to move it. Double-click an edge to add a corner, and a corner to remove it. "Draw my own gate" starts from an empty plot. Click to place each corner, then click the first one again to close it. Cells beyond the end of an axis are piled up on its edge, and a gate that reaches the edge takes them in.</p><p><span id="flyHelp"></span> fly through the markers, with Shift for the other axis. That only looks. Your gate stays where it is until you draw on the pair in view. Esc goes back.</p><p>"Colour by" shows a third marker on the same plot. Each cell takes its colour from how bright it is for that marker, on one scale for every sample.</p><p><span id="undoHelp"></span> undoes the last thing you did. The arrow beside Undo lists everything, and takes you back to any point.</p></div>
     <div><b>A guide only</b><p>The marmots can suggest a gate for single cells, for live cells, and wherever the cells fall into two clear clouds, and they flag anything they are unsure of. For any other pair of channels you draw the gate yourself. This is a beta and still being tested, so please look at every gate.</p></div>
     <div><b>Compensation</b><p>Many instruments save their last touch-ups as a matrix beside the data, and leave it to the next program to apply them. The marmots show you that matrix, let you change it, and only apply it if you say so. The gated files then hold the compensated values.</p></div>
     <div><b>Your files</b><p>They are read here in your browser. Nothing is uploaded until you are back in MARMOT and press Upload all. Drop more FCS files anywhere on this page to add them.</p></div>
@@ -55,7 +55,10 @@
         <button id="flip" title="Keep the cells on the other side of the gate's edge">Keep the other side</button>
         <button id="remove" class="quiet">Remove this gate</button>
       </div>
+      <div class="over">
       <label class="axis"><span>Up</span><select id="gy" aria-label="Channel up the side"></select><button class="ax" data-ax="y" aria-label="Change this axis" title="Change this axis">Axis</button></label>
+      <label class="axis third"><span>Colour by</span><select id="gc" aria-label="Marker that gives the colour"></select><span id="glow" hidden>dim<i></i>bright</span></label>
+      </div>
       <canvas id="big"></canvas>
       <label class="axis x"><span>Across</span><select id="gx" aria-label="Channel across the bottom"></select><button class="ax" data-ax="x" aria-label="Change this axis" title="Change this axis">Axis</button><kbd id="flyHint" title="Next and previous marker. With Shift, the other axis."></kbd></label>
       <div class="axbox" id="axbox" role="dialog" aria-label="Change this axis" hidden>

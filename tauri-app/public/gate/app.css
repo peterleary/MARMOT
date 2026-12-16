@@ -211,3 +211,8 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 #undoList button { display: block; width: 100%; text-align: left; border-color: transparent; padding: 7px 10px; overflow-wrap: anywhere; }
 #undoList button.ahead { color: var(--faint); }
 #undoList button.ahead::after { content: " (undone)"; }
+
+/* a third marker, as colour */
+.over { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; }
+#glow { white-space: nowrap; }
+#glow i { display: inline-block; width: 90px; height: 9px; margin: 0 6px; border-radius: 5px; vertical-align: -1px; }

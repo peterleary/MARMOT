@@ -5,7 +5,7 @@ import { polygonToScale } from './vendor/kestrel/src/core/gates.js';
 import { vertexFromScale, translateGeometry, pointInPolygon, distToSegment } from './vendor/kestrel/src/core/gate-geometry.js';
 import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport, saveState, restoreState, matrixOf, compBlocks, matricesDiffer, compWaiting, compInWords, setCompMode, editSpill, resetOwn, settleComp, pairView, madeOf, chan, setAxis, axisOf, roomFor, gateTf, drawnHere, gateInView, shareGate, shareWithNew, samePoly, markers } from './cyto.js';
 import { past, canUndo, canRedo, startHistory, note as noteChange, goTo } from './history.js';
-import { draw, frame, mapper, clearPlotCache } from './plot.js';
+import { draw, frame, mapper, clearPlotCache, GLOW } from './plot.js';
 
 const LIVE_COUNT_MAX = 200000;   // above this many cells the percentage waits for you to let go of the mouse
 
@@ -35,11 +35,29 @@ const inView = () => (peek ? { ...S.steps[curStep], ...peek } : S.steps[curStep]
 
 // ---------------------------------------------------------------- drawing a plot
 
+let third = '';   // the channel that gives the cells their colour; none: how crowded it is
+let glowOf = { key: '' };
+/** Which values of that channel are dimmest and brightest: the middle 98% of all samples' cells, so a colour means the same in each. */
+function glow() {
+  const key = [third, tf(third).key, ...S.samples.map((s) => `${s.id}:${madeOf(s, third)}`)].join('|');
+  if (glowOf.key === key) return glowOf;
+  const some = [];
+  for (const s of S.samples) {
+    const v = scaled(s, third), step = Math.max(1, Math.floor(s.root.length / 5000));
+    for (let i = 0; i < s.root.length; i += step) { const q = v[s.root[i]]; if (Number.isFinite(q)) some.push(c01(q)); }
+  }
+  some.sort((a, b) => a - b);
+  const lo = some[Math.floor(0.01 * some.length)] || 0, hi = some[Math.floor(0.99 * some.length)] || 1;
+  return (glowOf = { key, lo, hi: Math.max(hi, lo + 0.05) });
+}
+
 function plotData(si, big_) {
   const s = S.samples[si], st = inView();
   const tx = tf(st.x), ty = tf(st.y);
+  const g = third && glow();
   return {
-    big: big_, key: `${si}|${st.id}|${st.x}|${st.y}|${tx.key}|${ty.key}|${parentVer(s, curStep)}|${madeOf(s, st.x)}|${madeOf(s, st.y)}`,
+    third: g && { v: scaled(s, third), lo: g.lo, hi: g.hi },
+    big: big_, key: `${g ? g.key : ''}|${si}|${st.id}|${st.x}|${st.y}|${tx.key}|${ty.key}|${parentVer(s, curStep)}|${madeOf(s, st.x)}|${madeOf(s, st.y)}`,
     sx: scaled(s, st.x), sy: scaled(s, st.y), idx: parentPop(s, curStep), tx, ty,
   };
 }
@@ -98,6 +116,7 @@ function render() {
   $('loadNotes').hidden = !notes.length;
   $('loadNotes').innerHTML = notes.length ? `<ul>${notes.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '';
   shorts = shortNames(S.samples.map((s) => s.stem));
+  if (third && !chan(third)) third = '';   // files added since may not have it
   if (curStep >= S.steps.length) curStep = Math.max(0, S.steps.length - 1);
   if (cur >= n) cur = Math.max(0, n - 1);
   const none = !n || !S.steps.length;
@@ -123,6 +142,8 @@ function render() {
   $('gname').value = st.name;
   $('gx').innerHTML = opts(inView().x);
   $('gy').innerHTML = opts(inView().y);
+  $('gc').innerHTML = `<option value="">How crowded it is</option>${opts(third)}`;
+  $('glow').hidden = !third;
   renderAxis();
   $('flip').hidden = st.kind !== 'gap' && st.kind !== 'live';
   $('title').textContent = `in ${shortOf(s)}`;
@@ -489,6 +510,8 @@ function repoint(axis, value) {
 }
 $('gx').addEventListener('change', safe((e) => repoint('x', e.target.value), 'changing the x channel'));
 $('gy').addEventListener('change', safe((e) => repoint('y', e.target.value), 'changing the y channel'));
+$('gc').addEventListener('change', safe((e) => { const pts = drawing && drawing.pts; third = e.target.value; render(); if (pts) startDrawing(pts); }, 'colouring the cells'));
+$('glow').querySelector('i').style.background = `linear-gradient(90deg, ${GLOW.join(', ')})`;
 $('flip').addEventListener('click', safe(() => {
   const st = S.steps[curStep], dim = st.side === 'auto' ? st.kind === 'live' : st.side === 'dim';
   exported = null;
