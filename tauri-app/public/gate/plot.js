@@ -124,6 +124,7 @@ function handle(x, m, p, fill) {
  * Draw one plot.
  * d: { big, key, sx, sy, idx, tx, ty, the cells (scale values, parent event numbers, Kestrel transforms)
  *      poly, sug, label,                                     the gate and the marmots' suggestion, corners as scale values
+ *      outline,                                              the gate's edge, if it is not straight from corner to corner
  *      sketch: { pts, mouse } }                              a gate being drawn by hand (instead of poly)
  */
 export function draw(cv, d) {
@@ -145,6 +146,7 @@ export function draw(cv, d) {
   x.setTransform(dpr, 0, 0, dpr, 0, 0);
   const m = mapper(f), ink = css('--teal-dk');
 
+  const edge = d.outline || d.poly;
   if (d.sketch) {
     const pts = d.sketch.pts;
     x.strokeStyle = ink;
@@ -171,7 +173,7 @@ export function draw(cv, d) {
     x.stroke();
     x.setLineDash([]);
   }
-  trace(x, d.poly, m);
+  trace(x, edge, m);
   x.closePath();
   x.fillStyle = 'rgba(46,125,121,0.07)';
   x.fill();

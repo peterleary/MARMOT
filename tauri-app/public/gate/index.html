@@ -51,9 +51,19 @@
         <button id="flip" title="Keep the cells on the other side of the gate's edge">Keep the other side</button>
         <button id="remove" class="quiet">Remove this gate</button>
       </div>
-      <label class="axis"><span>Up</span><select id="gy" aria-label="Channel up the side"></select></label>
+      <label class="axis"><span>Up</span><select id="gy" aria-label="Channel up the side"></select><button class="ax" data-ax="y" aria-label="Change this axis" title="Change this axis">Axis</button></label>
       <canvas id="big"></canvas>
-      <label class="axis x"><span>Across</span><select id="gx" aria-label="Channel across the bottom"></select></label>
+      <label class="axis x"><span>Across</span><select id="gx" aria-label="Channel across the bottom"></select><button class="ax" data-ax="x" aria-label="Change this axis" title="Change this axis">Axis</button></label>
+      <div class="axbox" id="axbox" role="dialog" aria-label="Change this axis" hidden>
+        <div class="head"><h2 id="axName"></h2><button id="axClose" class="quiet" aria-label="Close">×</button></div>
+        <div class="tools modes" id="axType"><button data-type="logicle">Biexponential</button><button data-type="linear">Linear</button></div>
+        <label id="axTopRow"><span>Top</span><input type="range" id="axTop" min="0" max="1" step="0.002"><input type="number" id="axTopN" aria-label="Top of the axis"></label>
+        <label id="axWRow"><span>Room round zero</span><input type="range" id="axW" min="0" max="2.2" step="0.02"></label>
+        <label id="axARow"><span>Room below zero</span><input type="range" id="axA" min="0" max="2" step="0.02"></label>
+        <label id="axMinRow"><span>Bottom</span><input type="number" id="axMinN"></label>
+        <p class="caveat" id="axSay"></p>
+        <button id="axAuto" class="lnk">Fit to the cells</button>
+      </div>
       <div class="note" id="note"></div>
     </section>
     <aside class="card spill" id="spill" hidden>

@@ -71,6 +71,13 @@ Rules it keeps:
 - A gate the marmots cannot suggest keeps every cell until the user draws it.
 - Events beyond the end of an axis count as sitting on its edge (Kestrel's
   rule; agreed 2026-11-27).
+- Each sample's gate is tested on the scale it was drawn on, or on the
+  automatic scale if the marmots made it. Changing an axis changes the view
+  only. On other axes the outline is drawn bent, so it still shows what is in.
+- Files that give 2^30 or more as a channel's range (the BD S8 gives 2^31) get
+  a top from their cells. The singlet finder looks at height / area from 0.03
+  to 10, so heights on another footing are multiplied for it and the gate
+  divided back.
 - Compensation is off until the user switches it on. Off, `$SPILLOVER` is
   carried over untouched and the rows are copied byte for byte.
 - On, the stored values are multiplied by the inverse of the spillover matrix

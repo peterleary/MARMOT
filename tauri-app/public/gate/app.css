@@ -176,3 +176,18 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   #big { flex: none; height: 380px; }
   button.quiet { margin-left: 0; }
 }
+
+/* changing an axis */
+.main { position: relative; }
+.axis .ax { font-size: 12px; padding: 3px 9px; }
+.axis .ax.mine { border-color: var(--teal); color: var(--teal-dk); }
+.axbox { position: absolute; z-index: 5; width: 290px; padding: 12px 14px; background: #fff; border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 8px 28px rgba(46, 36, 28, 0.18); }
+.axbox.y { top: 150px; right: 16px; }
+.axbox.x { bottom: 96px; right: 16px; }
+.axbox h2 { font-size: 14px; }
+.axbox .head button { font-size: 18px; line-height: 1; padding: 0 6px; }
+.axbox label { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 12px; color: var(--muted); }
+.axbox label[hidden] { display: none; }
+.axbox label span { width: 98px; flex: none; }
+.axbox input[type="range"] { flex: 1; min-width: 0; accent-color: var(--teal); }
+.axbox input[type="number"] { width: 84px; }
