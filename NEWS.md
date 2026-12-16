@@ -48,6 +48,7 @@
 
 ## Fixed
 
+- **A metadata sheet filled in before gating now works with Gate first.** The sheet listed `a.fcs` while the gated file is called `a_gated.fcs`, so the pre-flight stopped the run. Each row now follows its file to the gated one, with its sample name, condition and everything else.
 - **The app ran against an old MARMOT without saying so.** On a computer that still had MARMOT 1.x, the app counted MARMOT as installed, and a run set up without a metadata sheet stopped within seconds with "argument is of length zero". The app now checks the version, says which one it found, and offers *Update MARMOT first* where the Run button would be.
 - **Pressing Run while a run was going** showed "The marmots hit a rock" and lost sight of the run, which carried on unseen. The button now reads *See the run* until the run ends.
 - **Heatmap colour strips now match the maps.** In a run with ten or more clusters, the cluster colour strip beside every heatmap (markers by cluster, and samples by cluster) gave most clusters another cluster's colour, because the colours were handed over in 1, 2, 3 order and used in 1, 10, 11, 2 order. The heatmap values and the legend beside each heatmap were right; only the strip disagreed with the maps. A small cluster with no cell on the maps now gets a colour of its own too. Results unchanged; figures corrected.
