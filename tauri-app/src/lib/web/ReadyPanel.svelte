@@ -7,7 +7,7 @@
   import { invoke, fileUrl, isLocal, revealPath } from "../platform.js";
   import { STUDY, studyList, studyRowsBy, markerUse } from "./sheet.js";
   import { runNameProblem } from "./run.js";
-  import { checkUploadFolder, clearedOut } from "../utils/web-upload.js";
+  import { checkUploadFolder, clearedOut, pending, uploadedFcs } from "../utils/web-upload.js";
 
   import { pipelineState, marmotInstalled, rChecked, packageStatus } from "../stores/pipeline.js";
 
@@ -64,11 +64,14 @@
   let asked = 0;   // counts the checks sent, so only the answer to the latest one is used
   $effect(() => {
     const m = $metadata, folder = $fcsFolder;
+    $uploadedFcs;   // (again when files come or go, whatever the sheet says)
     clearTimeout(timer);
     // an answer still on its way is for an older setup: disown it
     const mine = ++asked;
     pfError = "";
     if (!folder) { checking = false; return; }
+    // files still to upload: what is on the server is not yet what will be analysed
+    if ($pending.length) { checking = false; preflightReport.set(null); return; }
     checking = true;
     timer = setTimeout(async () => {
       try {
@@ -147,7 +150,7 @@
       <span style="font-size: 14px; font-weight: 600">Pre-flight check</span>
       {#if report && !checking}<span class="hint" style="margin-left: auto; font-size: 12px">{checks.length - fails.length - warns.length} of {checks.length} passed</span>{/if}
     </div>
-    {#if !$fcsFolder}
+    {#if !$fcsFolder || $pending.length}
       <span class="hint">{$clearedOut ? (isLocal ? "Your uploaded files are no longer in your MARMOT folder. Upload them again on Your data to carry on." : "The nightly clear-out removed your uploaded files from the server. Upload them again on Your data to carry on.") : "Once your files are in, the marmots check everything as you go."}</span>
     {:else if pfError && !checking}
       <span class="msg">The check itself failed. {pfError}</span>
@@ -187,7 +190,7 @@
     <span class="msg">{$packageStatus.marmotVersion ? `This computer has MARMOT ${$packageStatus.marmotVersion}, which is too old for this app.` : "MARMOT's R package isn't on this computer yet."}</span>
     <button type="button" class="primary run ready" onclick={install}>{$packageStatus.marmotVersion ? "Update MARMOT first" : "Install MARMOT first"}</button>
   {:else}
-  <button type="button" class="primary run" class:ready={pfOk && !nameProblem} disabled={!pfOk || !!nameProblem} onclick={run}>{!pfOk ? (!$fcsFolder ? "Upload your files first" : "Fix the pre-flight first") : nameProblem ? "Fix the run name first" : "Run MARMOT"}</button>
+  <button type="button" class="primary run" class:ready={pfOk && !nameProblem} disabled={!pfOk || !!nameProblem} onclick={run}>{!pfOk ? (!$fcsFolder || $pending.length ? "Upload your files first" : "Fix the pre-flight first") : nameProblem ? "Fix the run name first" : "Run MARMOT"}</button>
   {/if}
   <button type="button" class="lnk" style="align-self: center" disabled={!$fcsFolder} onclick={downloadSheet}>{isLocal ? "Save the filled metadata sheet" : "Download the filled metadata sheet"}</button>
 </aside>

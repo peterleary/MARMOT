@@ -3,7 +3,7 @@
 
 import { polygonToScale } from './vendor/kestrel/src/core/gates.js';
 import { vertexFromScale, translateGeometry, pointInPolygon, distToSegment } from './vendor/kestrel/src/core/gate-geometry.js';
-import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport } from './cyto.js';
+import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport, saveState, restoreState } from './cyto.js';
 import { draw, frame, mapper, clearPlotCache } from './plot.js';
 
 const LIVE_COUNT_MAX = 200000;   // above this many cells the percentage waits for you to let go of the mouse
@@ -330,6 +330,7 @@ $('export').addEventListener('click', safe(async () => {
     const result = {
       files: gated.map((f) => ({ name: f.name, from: f.sample, bytes: f.body, events: f.events, of: f.of })),
       skipped, gates: S.steps.map((st) => st.name), gatesJson: text('gates.json'), gatesXml: text('gates.xml'),
+      state: saveState(), originals: S.samples.map((s) => s.file),   // to come back and change the gates later
       failed: Array.from(unread),   // not gated: MARMOT's page names them, as they are still in its list
     };
     if (bridge) return bridge.done(result);
@@ -351,7 +352,7 @@ if (bridge) {
 
 // ---------------------------------------------------------------- loading
 
-async function loadFiles(files) {   // File objects, read one at a time so only one is held as raw bytes
+async function loadFiles(files, state = null) {   // File objects, read one at a time so only one is held as raw bytes
   const failed = [];
   for (const f of files) {
     $('status').textContent = `Reading ${f.name}…`;
@@ -367,13 +368,14 @@ async function loadFiles(files) {   // File objects, read one at a time so only 
   }
   exported = null;
   clearPlotCache();
+  if (state && S.samples.length) restoreState(state);
   startOrRefresh();
   render();
   for (const e of failed) window.showError(e, 'reading a file');
 }
 
 async function start() {
-  if (bridge && bridge.files && bridge.files.length) return loadFiles(bridge.files);
+  if (bridge && bridge.files && bridge.files.length) return loadFiles(bridge.files, bridge.state);
   render();
 }
 

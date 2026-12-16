@@ -118,8 +118,12 @@ async function afterUpload(folder, names) {
         metadata.update((m) => {
           const i = m.file_data.headers.indexOf("file_name");
           const headers = [...new Set([...m.file_data.headers, ...before.headers])];
-          const rows = m.file_data.rows.map((r) => {
-            const old = kept.get(r[i]);
+          // rows for files not here are kept (they may be uploaded next), in their order
+          const here = new Map(m.file_data.rows.map((r) => [r[i], r]));
+          const none = m.file_data.headers.map(() => "");
+          const names = [...new Set([...[...kept.keys()].filter((f) => f), ...here.keys()])];
+          const rows = names.map((f) => {
+            const r = here.get(f) || none, old = kept.get(f);
             return headers.map((h) => {
               const o = old ? old[before.headers.indexOf(h)] : undefined;
               const n = r[m.file_data.headers.indexOf(h)];
@@ -162,28 +166,33 @@ export function addPending(files) {
 }
 // Gate first (beta): what the gate helper handed back. The gated files take
 // the place of their originals in the waiting list; the record of the gates
-// stays here for the screen to offer as downloads. Gating again (the gated
-// files, or others) keeps the earlier records too, in `earlier`, oldest first.
-// `names` are the gated files' names, `from` says which file each was gated
-// from, and `failed` the files Gate first could not use, which are still in
-// the list as they came.
-export const gateRecord = writable(null);   // { gates, files, kept, of, skipped, failed, names, from, json, xml, earlier } or null
-export function applyGated(result) {
-  const gone = new Set([...result.files.map((f) => f.from), ...result.skipped]);
+// stays here for the screen to offer as downloads. `names` are the gated
+// files' names, `from` says which file each was gated from, and `failed` the
+// files Gate first could not use, which are still in the list as they came.
+// `originals` and `state` are the ungated files and the gates as they were
+// left, so that Gate first can be opened again and the gates changed (until
+// the page is reloaded, as a browser cannot keep hold of files longer).
+export const gateRecord = writable(null);   // { gates, files, kept, of, skipped, failed, names, from, json, xml, originals, state } or null
+export async function applyGated(result) {
+  const before = get(gateRecord);
+  const names = result.files.map((f) => f.name);
+  // (made anew here, as the gate helper's own page is about to go)
+  const originals = result.originals.map((f) => new File([f], f.name));
   const made = result.files.map((f) => new File([f.bytes], f.name, { type: "application/octet-stream" }));
-  pending.update((list) => {
-    const byName = new Map(list.filter((f) => !gone.has(f.name)).map((f) => [f.name, f]));
-    for (const f of made) byName.set(f.name, f);
-    return [...byName.values()];
-  });
-  gateRecord.update((before) => ({
+  // Gates changed: the files of the earlier gates go, here and on the server,
+  // so none of them can end up in the analysis beside the new ones
+  const old = before?.names || [];
+  const stale = old.filter((n) => get(uploadedFcs).includes(n));
+  for (const n of stale) await invoke("delete_upload_file", { path: get(fcsFolder) + "/" + n });
+  if (stale.length) { uploadedFcs.update((l) => l.filter((f) => !stale.includes(f))); uploadNote.set(null); refreshLimits(); }
+  const gone = new Set([...old, ...result.files.map((f) => f.from), ...result.skipped]);
+  pending.update((list) => [...list.filter((f) => !gone.has(f.name)), ...made]);
+  gateRecord.set({
     gates: result.gates, files: made.length, skipped: result.skipped, failed: result.failed || [],
-    names: [...(before?.names || []), ...made.map((f) => f.name)],
-    from: { ...before?.from, ...Object.fromEntries(result.files.map((f) => [f.name, f.from])) },
+    names, from: Object.fromEntries(result.files.map((f) => [f.name, f.from])),
     kept: result.files.reduce((n, f) => n + f.events, 0), of: result.files.reduce((n, f) => n + f.of, 0),
-    json: result.gatesJson, xml: result.gatesXml,
-    earlier: before ? [...before.earlier, { gates: before.gates, json: before.json, xml: before.xml }] : [],
-  }));
+    json: result.gatesJson, xml: result.gatesXml, originals, state: result.state,
+  });
 }
 export function removePending(name) { pending.update((l) => l.filter((f) => f.name !== name)); }
 export function clearPending() { pending.set([]); }
@@ -219,6 +228,8 @@ export async function uploadAll() {
     }
     current = null;
     progress.update((p) => ({ ...p, sent: total, file: "", reading: true }));
+    // a file sent again under the same name is a new file: forget what was known of it
+    uploadedFcs.update((l) => l.filter((f) => !names.includes(f)));
     await afterUpload(folder, names);
     // keep saying why the earlier files are gone, beside what this upload found
     if (wasCleared) uploadNote.update((n) => ({ kind: "warn", text: (isLocal ? "Your earlier uploads were no longer in your MARMOT folder, so these files went into a fresh folder." : "The nightly clear-out had removed your earlier uploads, so these files went into a fresh folder.") + (n ? " " + n.text : "") }));

@@ -453,6 +453,29 @@ export function removeGate(i) {
   setup(i);
 }
 
+/** The gates as they stand, as text, so the page can be opened again later and carry on from here. */
+export function saveState() {
+  return JSON.stringify({
+    steps: S.steps.map(({ id, name, x, y, side }) => ({ id, name, x, y, side })), nextId: S.nextId,
+    samples: S.samples.map((s) => ({ name: s.name, gate: s.gate, moved: s.moved })),
+  });
+}
+
+/**
+ * Put back gates kept by saveState. Call it after the files are added and before startOrRefresh, which
+ * then keeps the gates you moved and asks the marmots again for the rest, as it does when files are added.
+ */
+export function restoreState(text) {
+  const st = JSON.parse(text);
+  S.steps = st.steps.map((t) => ({ ...t, kind: '', axis: '' }));
+  S.nextId = st.nextId;
+  S.started = true;
+  for (const was of st.samples) {
+    const s = S.samples.find((t) => t.name === was.name);
+    if (s) { s.gate = was.gate; s.moved = was.moved; }
+  }
+}
+
 /** First load: the usual three gates, where their channels can be found. After that: keep the cascade, drop what no longer fits. */
 export function startOrRefresh() {
   rebuildChannels();
