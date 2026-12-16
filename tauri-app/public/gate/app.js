@@ -36,7 +36,6 @@ function plotData(si, big_) {
   return {
     big: big_, key: `${si}|${st.id}|${st.x}|${st.y}|${tx.key}|${ty.key}|${parentVer(s, curStep)}`,
     sx: scaled(s, st.x), sy: scaled(s, st.y), idx: parentPop(s, curStep), tx, ty,
-    xTitle: chanLabel(st.x), yTitle: chanLabel(st.y),
   };
 }
 
@@ -58,21 +57,43 @@ function stopDrawing() {
   big.style.cursor = 'default';
 }
 
+/**
+ * Names short enough to read at a glance: what every file's name starts and ends with is left off, up to
+ * a space or a mark, so no word is cut in two. The full name stays in the tooltip.
+ */
+let shorts = [];
+function shortNames(names) {
+  if (names.length < 2) return names.slice();
+  const ends = (list) => {   // how much of the start all names share, back to the last space or mark
+    let n = 0;
+    while (list.every((t) => n < t.length && t[n] === list[0][n])) n++;
+    while (n > 0 && !/[\s_.-]/.test(list[0][n - 1])) n--;
+    return n;
+  };
+  const a = ends(names), rest = names.map((t) => t.slice(a));
+  const b = ends(rest.map((t) => Array.from(t).reverse().join('')));
+  const out = rest.map((t) => t.slice(0, t.length - b));
+  return out.every((t) => t.trim()) && new Set(out).size === new Set(names).size ? out : names.slice();
+}
+const shortOf = (s) => shorts[S.samples.indexOf(s)] || s.stem;
+
 function render() {
   if (drawing) stopDrawing();
   drag = null;
   const n = S.samples.length;
-  $('status').textContent = n ? `${num(n)} ${n === 1 ? 'file' : 'files'}, ${num(S.samples.reduce((t, s) => t + s.N, 0))} events. Drop more FCS files anywhere on the page to add them.` : 'No FCS files yet. Drop some anywhere on the page.';
+  $('status').textContent = n ? `${num(n)} ${n === 1 ? 'file' : 'files'}, ${num(S.samples.reduce((t, s) => t + s.N, 0))} events` : 'No FCS files yet. Drop some anywhere on the page.';
   const notes = Array.from(turnedAway.values()).concat(S.setupNotes, S.notes);
   $('loadNotes').hidden = !notes.length;
   $('loadNotes').innerHTML = notes.length ? `<ul>${notes.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '';
+  shorts = shortNames(S.samples.map((s) => s.stem));
   if (curStep >= S.steps.length) curStep = Math.max(0, S.steps.length - 1);
   if (cur >= n) cur = Math.max(0, n - 1);
   const none = !n || !S.steps.length;
   if (none && view === 'summary') view = 'gate';
-  $('steps').innerHTML = !n ? '' : S.steps.map((st, i) => `<button data-i="${i}" aria-pressed="${view === 'gate' && i === curStep}">${i + 1}. ${esc(st.name)}</button>`).join('')
-    + '<button data-add="1" title="Add another gate after the last one">+ Add a gate</button>'
-    + (S.steps.length ? `<button data-sum="1" aria-pressed="${view === 'summary'}">Summary</button>` : '');
+  $('steps').innerHTML = !n ? '' : S.steps.map((st, i) => `<button data-i="${i}" aria-pressed="${view === 'gate' && i === curStep}">${i + 1}. ${esc(st.name)}</button>`).join('<i></i>')
+    + '<button class="add" data-add="1" title="Add another gate after the last one">+ Add a gate</button>';
+  $('review').hidden = none || view === 'summary';
+  $('export').hidden = none || view !== 'summary';
   $('empty').hidden = !none;
   $('emptyTxt').textContent = !n ? 'Nothing to gate yet.' : 'No gates yet. Press "+ Add a gate" to start your cascade.';
   $('work').hidden = none || view !== 'gate';
@@ -86,12 +107,8 @@ function render() {
   $('gx').innerHTML = opts(st.x);
   $('gy').innerHTML = opts(st.y);
   $('flip').hidden = st.kind !== 'gap' && st.kind !== 'live';
-  $('samples').innerHTML = S.samples.map((t, i) => {
-    const q = kept(t, curStep);
-    return `<tr class="s${i === cur ? ' sel' : ''}" data-i="${i}"><td>${esc(t.stem)}${t.flag[st.id] && !t.moved[st.id] ? '<span class="dot" title="Please look"></span>' : ''}${t.moved[st.id] ? '<span class="moved">moved</span>' : ''}</td><td class="r">${pct(q.after, q.before)}</td></tr>`;
-  }).join('');
-  $('title').textContent = `${st.name}, ${s.stem}`;
-  $('crumbs').innerHTML = ['All events'].concat(S.steps.slice(0, curStep + 1).map((t) => esc(t.name))).map((t, i, a) => (i === a.length - 1 ? `<b>${t}</b>` : t)).join(' &rsaquo; ');
+  $('title').textContent = `in ${shortOf(s)}`;
+  $('title').title = s.name;
   $('keptPct').textContent = pct(k.after, k.before);
   $('keptTxt').textContent = `of ${parent}, ${num(k.after)} of ${num(k.before)}`;
   const note = $('note'), msg = s.flag[st.id];
@@ -105,10 +122,12 @@ function render() {
       : "The marmots put the gate's edge in the gap between the two clouds of this sample.";
   }
   drawBig();
+  const scrolled = [$('minis').scrollTop, $('minis').scrollLeft];
   $('minis').innerHTML = S.samples.map((t, i) => {
     const q = kept(t, curStep);
-    return `<button class="mini${i === cur ? ' sel' : ''}" data-i="${i}"><span class="mh"><b>${esc(t.stem)}</b><span>${pct(q.after, q.before)}</span></span><canvas></canvas></button>`;
+    return `<button class="mini${i === cur ? ' sel' : ''}" data-i="${i}" title="${esc(t.name)}" aria-pressed="${i === cur}"><canvas></canvas><span class="mh"><b>${esc(shorts[i])}</b>${t.moved[st.id] ? '<i class="dot mine" title="You changed it"></i>' : t.flag[st.id] ? '<i class="dot" title="Please look"></i>' : ''}<span>${pct(q.after, q.before)}</span></span></button>`;
   }).join('');
+  [$('minis').scrollTop, $('minis').scrollLeft] = scrolled;
   document.querySelectorAll('#minis canvas').forEach((cv, i) => {
     const d = plotData(i, false), t = S.samples[i];
     d.poly = polygonToScale(t.gate[st.id], d.tx, d.ty);
@@ -117,27 +136,31 @@ function render() {
 }
 
 function renderSummary() {
-  const steps = S.steps, T = new Array(steps.length + 1).fill(0), warn = [], last = steps[steps.length - 1];
+  const steps = S.steps, T = new Array(steps.length + 1).fill(0), last = steps[steps.length - 1];
   $('sumHeadRow').innerHTML = '<th>Sample</th><th class="r">Events</th>' + steps.map((st) => `<th class="r">${esc(st.name)}</th>`).join('') + '<th class="r">Kept</th><th></th>';
+  const shares = S.samples.map((s) => (s.N ? kept(s, steps.length - 1).after / s.N : 0));
+  const most = Math.max(...shares) || 1, usual = shares.slice().sort((a, b) => a - b)[shares.length >> 1];
   $('sumBody').innerHTML = S.samples.map((s) => {
     const q = steps.map((st, i) => kept(s, i)), fin = q[q.length - 1].after, share = s.N ? fin / s.N : 0;
     T[0] += s.N;
     q.forEach((v, i) => { T[i + 1] += v.after; });
-    if (share < 0.4) warn.push(`${s.stem} keeps only ${pct(fin, s.N)} of its events`);
-    const fl = steps.filter((st) => s.flag[st.id] && !s.moved[st.id]).length;
-    return `<tr><td>${esc(s.stem)}${fl ? '<span class="dot" title="A gate the marmots were unsure of"></span>' : ''}</td><td class="r">${num(s.N)}</td>`
-      + q.map((v) => `<td class="r">${pct(v.after, v.before)}</td>`).join('')
-      + `<td class="r"><b>${num(fin)}</b> (${pct(fin, s.N)})</td><td><div class="bar"><i style="width:${100 * share}%"></i></div></td></tr>`;
+    return `<tr><td title="${esc(s.name)}">${esc(shortOf(s))}</td><td class="r">${num(s.N)}</td>`
+      + q.map((v, i) => `<td class="r">${s.flag[steps[i].id] && !s.moved[steps[i].id] ? '<i class="dot" title="The marmots were unsure of this gate"></i>' : ''}${pct(v.after, v.before)}</td>`).join('')
+      + `<td class="r"><b>${num(fin)}</b> (${pct(fin, s.N)})</td><td><div class="bar"><i style="width:${100 * share / most}%"></i></div></td></tr>`;
   }).join('');
   const F = T[T.length - 1];
   $('sumFoot').innerHTML = `<td>All samples</td><td class="r">${num(T[0])}</td>` + steps.map((st, i) => `<td class="r">${pct(T[i + 1], T[i])}</td>`).join('') + `<td class="r">${num(F)} (${pct(F, T[0])})</td><td></td>`;
   $('sumHead').innerHTML = `<b>${num(F)}</b> cells (${esc(last.name)}) go on to MARMOT`;
-  const open = S.samples.flatMap((s) => steps.filter((st) => s.flag[st.id] && !s.moved[st.id]).map((st) => `${s.stem} (${st.name})`));
-  const lines = [];
-  if (open.length) lines.push(`Gates the marmots were unsure of are ${open.join(', ')}. Looking at them is enough. You don't have to move them.`);
-  if (warn.length) lines.push(`${warn.join('; ')}. Worth knowing before comparing conditions.`);
+  const lines = [], some = (list) => (list.length > 4 ? `${list.slice(0, 3).join(', ')} and ${list.length - 3} more` : list.join(', '));
+  steps.forEach((st, i) => {
+    const who = S.samples.filter((s) => s.flag[st.id] && !s.moved[st.id]).map(shortOf);
+    if (who.length) lines.push(`<b>${esc(st.name)}.</b> The marmots were unsure of this gate in ${who.length === S.samples.length ? (who.length === 1 ? 'this sample' : 'every sample') : esc(some(who))}. A look is enough, you don't have to move it. <button class="lnk" data-i="${i}">Show me</button>`);
+  });
+  const empty = S.samples.filter((s, i) => !shares[i]).map(shortOf), low = S.samples.filter((s, i) => shares[i] && shares[i] < usual / 2).map(shortOf);
+  if (empty.length) lines.push(`<b>No cells left.</b> Nothing is inside the last gate in ${esc(some(empty))}, so ${empty.length === 1 ? 'it goes' : 'they go'} no further.`);
+  if (low.length) lines.push(`<b>Fewer cells than the others.</b> ${esc(some(low))} ${low.length === 1 ? 'keeps' : 'keep'} less than half the usual share of cells (${pct(usual, 1)}). Worth knowing before comparing conditions.`);
   $('sumWarn').hidden = !lines.length;
-  $('sumWarn').textContent = lines.join(' ');
+  $('sumWarn').innerHTML = lines.map((t) => `<p>${t}</p>`).join('');
   const r = $('result');
   r.hidden = !exported;
   if (exported) r.innerHTML = exported;
@@ -147,14 +170,17 @@ function changed(list) { exported = null; commitGate(curStep, list); render(); }
 
 // ---------------------------------------------------------------- buttons and pickers
 
+$('helpBtn').addEventListener('click', () => { const h = $('help'); h.hidden = !h.hidden; $('helpBtn').setAttribute('aria-expanded', String(!h.hidden)); });
+
 $('steps').addEventListener('click', safe((e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.dataset.add) { exported = null; addGate(); curStep = S.steps.length - 1; view = 'gate'; }
-  else if (b.dataset.sum) view = 'summary';
   else { view = 'gate'; curStep = +b.dataset.i; }
   render();
 }, 'changing gate'));
+$('sumWarn').addEventListener('click', safe((e) => { const b = e.target.closest('button'); if (b) { view = 'gate'; curStep = +b.dataset.i; render(); window.scrollTo(0, 0); } }, 'showing the gate'));
+$('review').addEventListener('click', safe(() => { view = 'summary'; render(); window.scrollTo(0, 0); }, 'showing the summary'));
 $('gname').addEventListener('change', safe((e) => { exported = null; S.steps[curStep].name = e.target.value.trim() || 'Gate'; render(); }, 'renaming the gate'));
 function repoint(axis, value) {
   const st = S.steps[curStep], other = axis === 'x' ? 'y' : 'x';
@@ -175,7 +201,6 @@ $('flip').addEventListener('click', safe(() => {
   render();
 }, 'flipping the gate'));
 $('remove').addEventListener('click', safe(() => { exported = null; removeGate(curStep); curStep = Math.min(curStep, Math.max(0, S.steps.length - 1)); render(); }, 'removing the gate'));
-$('samples').addEventListener('click', safe((e) => { const r = e.target.closest('tr.s'); if (r) { cur = +r.dataset.i; render(); } }, 'choosing a sample'));
 $('minis').addEventListener('click', safe((e) => { const b = e.target.closest('.mini'); if (b) { cur = +b.dataset.i; render(); } }, 'choosing a sample'));
 $('reset').addEventListener('click', safe(() => { const s = S.samples[cur], id = S.steps[curStep].id; s.gate[id] = copyPoly(s.sug[id]); changed([s]); }, "going back to the marmots' gate"));
 $('toAll').addEventListener('click', safe(() => { const id = S.steps[curStep].id, p = S.samples[cur].gate[id]; S.samples.forEach((s) => { s.gate[id] = copyPoly(p); }); changed(S.samples); }, 'copying the gate'));
