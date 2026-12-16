@@ -3,13 +3,15 @@
 // caller gets from Kestrel's transforms.
 
 const RAMP = ['#1B3A8C', '#1E78C8', '#22B2B8', '#58C456', '#E6D43A', '#F08A24', '#D62F1F'];   // sparse to dense
-// the same colours in finer steps, so that crowded and sparse run into each other smoothly
-const SHADES = Array.from({ length: 36 }, (_, i) => {
+export const GLOW = ['#C9CFD6', '#EFC14A', '#E8793A', '#B8233F', '#4E0F45'];   // dim to bright, when a third marker gives the colour
+// the same colours in finer steps, so that they run into each other smoothly
+const finer = (RAMP) => Array.from({ length: 36 }, (_, i) => {
   const t = (i / 35) * (RAMP.length - 1), a = Math.min(RAMP.length - 2, Math.floor(t)), f = t - a;
   const rgb = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16));
   const u = rgb(RAMP[a]), v = rgb(RAMP[a + 1]);
   return `rgb(${u.map((c, k) => Math.round(c + f * (v[k] - c))).join(',')})`;
 });
+const SHADES = finer(RAMP), GLOWS = finer(GLOW);
 const MAX_POINTS = 50000;   // events drawn per plot. Counts never use this, only the picture does.
 const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -65,7 +67,7 @@ function buildBase(d, f, dpr) {
   x.fillStyle = '#FFFFFF';
   x.fillRect(f.pad.l, f.pad.t, f.W, f.H);
 
-  // the cells: each one a small square, coloured by how crowded its neighbourhood is
+  // the cells: each one a small square, coloured by how crowded its neighbourhood is, or by a third marker
   const total = d.idx.length, n = Math.min(total, MAX_POINTS), step = total / (n || 1);
   const gx = d.big ? 180 : 60, gy = d.big ? 130 : 45, sz = d.big ? 2 : 1.4;
   let bins = new Float32Array(gx * gy);
@@ -79,14 +81,23 @@ function buildBase(d, f, dpr) {
     px[k] = Math.min(f.pad.l + f.W - sz, f.pad.l + u * f.W);
     py[k] = Math.min(f.pad.t + f.H - sz, f.pad.t + (1 - v) * f.H);
   }
-  bins = blur(blur(bins, gx, gy), gx, gy);
-  let top = 0;
-  for (let k = 0; k < bins.length; k++) if (bins[k] > top) top = bins[k];
-  const level = new Uint8Array(n);
-  for (let k = 0; k < n; k++) level[k] = Math.min(SHADES.length - 1, Math.floor(Math.pow(bins[bin[k]] / top, 0.45) * SHADES.length));
-  for (let lvl = 0; lvl < SHADES.length; lvl++) {
-    x.fillStyle = SHADES[lvl];
-    for (let k = 0; k < n; k++) if (level[k] === lvl) x.fillRect(px[k], py[k], sz, sz);
+  if (d.third) {   // in the order of the file: with the bright cells on top, a few would look like many
+    const { v, lo, hi } = d.third;
+    for (let k = 0; k < n; k++) {
+      const c = c01((v[d.idx[n === total ? k : Math.floor(k * step)]] - lo) / (hi - lo));
+      x.fillStyle = GLOWS[Math.min(GLOWS.length - 1, Math.floor(c * GLOWS.length))];
+      x.fillRect(px[k], py[k], sz, sz);
+    }
+  } else {
+    bins = blur(blur(bins, gx, gy), gx, gy);
+    let top = 0;
+    for (let k = 0; k < bins.length; k++) if (bins[k] > top) top = bins[k];
+    const level = new Uint8Array(n);
+    for (let k = 0; k < n; k++) level[k] = Math.min(SHADES.length - 1, Math.floor(Math.pow(bins[bin[k]] / top, 0.45) * SHADES.length));
+    for (let lvl = 0; lvl < SHADES.length; lvl++) {
+      x.fillStyle = SHADES[lvl];
+      for (let k = 0; k < n; k++) if (level[k] === lvl) x.fillRect(px[k], py[k], sz, sz);
+    }
   }
   x.strokeStyle = css('--line2');
   x.lineWidth = 1;
@@ -123,6 +134,8 @@ function handle(x, m, p, fill) {
 /**
  * Draw one plot.
  * d: { big, key, sx, sy, idx, tx, ty, the cells (scale values, parent event numbers, Kestrel transforms)
+ *      spare,                                                a place on the gate's edge where a new corner is on offer
+ *      third: { v, lo, hi },                                 a third marker for the colour: its scale values, and which are dimmest and brightest
  *      poly, sug, label,                                     the gate and the marmots' suggestion, corners as scale values
  *      outline,                                              the gate's edge, if it is not straight from corner to corner
  *      sketch: { pts, mouse } }                              a gate being drawn by hand (instead of poly)
@@ -183,9 +196,6 @@ export function draw(cv, d) {
   x.restore();
 
   if (d.big) {
-    x.strokeStyle = ink;
-    x.lineWidth = 1.5;
-    d.poly.forEach((p) => handle(x, m, p, '#fff'));
     if (d.label) {
       const xs = d.poly.map((p) => m.X(c01(p[0]))), ys = d.poly.map((p) => m.Y(c01(p[1])));
       const cx = xs.reduce((t, v) => t + v, 0) / xs.length;
@@ -200,6 +210,15 @@ export function draw(cv, d) {
       x.fill();
       x.fillStyle = '#fff';
       x.fillText(d.label, lx, ty);
+    }
+    // over the label, so it never hides a corner
+    x.strokeStyle = ink;
+    x.lineWidth = 1.5;
+    d.poly.forEach((p) => handle(x, m, p, '#fff'));
+    if (d.spare) {   // the corner you would get by dragging here
+      x.globalAlpha = 0.55;
+      handle(x, m, d.spare, css('--teal'));
+      x.globalAlpha = 1;
     }
   }
   x.textAlign = 'left';
