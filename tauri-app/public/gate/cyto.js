@@ -18,9 +18,11 @@ const SUGGEST_MAX = 200000;          // events a suggestion is worked out from (
 const VIABILITY = /viab|live|dead|zombie|fvs/i;
 
 export const S = {
-  samples: [],     // { name, stem, parsed, N, index, root, pops[], popVer[], gate{}, sug{}, flag{}, moved{}, cut{} }
+  samples: [],     // { name, stem, parsed, N, index, root, pops[], popVer[], gate{}, sug{}, flag{}, moved{}, cut{}, on{} }
   channels: [],    // channels every loaded file has: { name, label, kind }
-  specs: {},       // channel name -> Kestrel scale spec, shared by all samples
+  specs: {},       // channel name -> Kestrel scale spec, shared by all samples: what is drawn and gated on
+  auto: {},        // the same as worked out from the cells. Suggestions are always made on these
+  axes: {},        // channel name -> the spec the user set instead
   steps: [],       // the cascade: { id, name, x, y, side, kind, axis }
   notes: [],       // things the user should know about the files
   setupNotes: [],  // things the user should know about the default gates
@@ -73,7 +75,7 @@ export function addSample(fileName, buffer, file = null) {
   const s = {
     name: fileName, stem: fileName.replace(/\.fcs$/i, ''), parsed, N: parsed.nEvents, index, root, file, layout,
     id: ++loaded, never: whyNever(parsed), spill: fileMatrix(parsed, layout), compCache: new Map(),
-    scaledCache: new Map(), pops: [], popVer: [], gate: {}, sug: {}, flag: {}, moved: {}, cut: {}, warnings: [],
+    scaledCache: new Map(), pops: [], popVer: [], gate: {}, sug: {}, flag: {}, moved: {}, cut: {}, on: {}, warnings: [],
   };
   for (const w of parsed.warnings || []) s.warnings.push(w);
   if (dupes.length) s.warnings.push(`has more than one channel called ${dupes.join(', ')}. Only the first of each is used for gating.`);
@@ -148,7 +150,10 @@ export function compBlocks() {
 function startMatrix(s = S.samples.find((t) => t.spill.names)) {
   if (s && s.spill.names) return copyMatrix(s.spill);
   const layout = { little: true };
-  return emptyMatrix(S.channels.filter((c) => c.kind === 'fluor' && S.samples.every((t) => !whyNotChannels([c.name], t.parsed, layout))).map((c) => c.name));
+  // MARMOT's own rule for a marker: a name of its own, not just the channel's again. It leaves out the raw
+  // detectors and shape measurements of spectral and imaging instruments. Files without any names use every channel.
+  const own = (c) => !!c.label && c.label.trim() !== c.name.trim(), named = S.channels.some((c) => c.kind === 'fluor' && own(c));
+  return emptyMatrix(S.channels.filter((c) => c.kind === 'fluor' && (!named || own(c)) && S.samples.every((t) => !whyNotChannels([c.name], t.parsed, layout))).map((c) => c.name));
 }
 export const matricesDiffer = () => { const w = S.samples.filter((s) => s.spill.names); return w.some((s) => !sameMatrix(s.spill, w[0].spill)); };
 /** Files that all carry a usable matrix nobody has applied. */
@@ -186,7 +191,7 @@ export function settleComp() {
   if (from >= 0) setup(from);
 }
 /** What a gate's two axes are made of: their scales, and in every sample the parts of their values. */
-const drawnOn = (st) => [st.x, st.y].map((ch) => [tf(ch).key, ...S.samples.map((s) => `${s.id}:${madeOf(s, ch)}`)].join(';')).join('&');
+const drawnOn = (st) => [st.x, st.y].map((ch) => [auto(ch).key, ...S.samples.map((s) => `${s.id}:${madeOf(s, ch)}`)].join(';')).join('&');
 
 /** The two channels of a pair, as stored and compensated, on the same scales. For the plots on the compensation page. */
 export function pairView(s, x, y) {
@@ -222,6 +227,12 @@ function evenly(arr, max) {   // the same even thinning Kestrel uses for its sca
   return out;
 }
 
+/** The room round zero (W, at least the one given) with which a biexponential axis starts at `low` or before. */
+export function roomFor({ T, W, A }, low) {
+  while (W < 2 && makeTransform({ type: 'logicle', T, W, M: 4.5, A }).inverse(0) > low) W = Math.min(2, W + 0.02);
+  return W;
+}
+
 const specCache = new Map();   // channel name -> the scale worked out for it, and from what
 
 /** Work out the shared channel list, marker labels and one scale per channel from the loaded files. */
@@ -229,8 +240,14 @@ export function rebuildChannels() {
   S.notes = [];
   S.channels = [];
   S.specs = {};
+  S.auto = {};
   if (!S.samples.length) return;
-  for (const s of S.samples) for (const w of s.warnings) S.notes.push(`${s.name} ${w}`);
+  const said = new Map();   // the same note for several files is given once
+  for (const s of S.samples) for (const w of s.warnings) said.set(w, (said.get(w) || []).concat(s.name));
+  for (const [w, who] of said) {
+    S.notes.push(who.length > 1 && who.length === S.samples.length && /^has /.test(w) ? `Every file ${w}`
+      : `${who[0]} ${w}${who.length > 1 ? ` The same goes for ${who.slice(1).join(', ')}.` : ''}`);
+  }
   const first = S.samples[0];
   const seen = new Set();
   const missing = new Set();
@@ -254,20 +271,28 @@ export function rebuildChannels() {
     const dmax = Math.max(...per.map((p) => p.max));
     const dmin = Math.min(...per.map((p) => p.min));
     const key = S.samples.map((s) => `${s.id}:${madeOf(s, c.name)}`).join('|') + c.kind, had = specCache.get(c.name);
-    if (had && had.key === key) { S.specs[c.name] = had.spec; continue; }
+    if (had && had.key === key) { S.auto[c.name] = had.spec; continue; }
     let spec;
     if (c.kind === 'fluor') {
       // As Kestrel's own screen does for a fluorescence channel (src/ui/state/derived.js, defaultSpec):
       // logicle, T from $PnR, M 4.5, A 0, W estimated from the data and kept between 0.3 and 2.
-      const ranges = per.map((p) => p.range).filter((r) => r > 1);
-      const T = ranges.length ? Math.max(...ranges) : niceCeil(dmax > 0 ? dmax : 262144);
       const parts = S.samples.map((s) => someOf(s, c.name, 40000));
       const pooled = new Float32Array(parts.reduce((t, p) => t + p.length, 0));
       let o = 0;
       for (const p of parts) { pooled.set(p, o); o += p.length; }
+      // Some instruments (BD's S8) give the largest number a computer's integer holds, 2^31, as every channel's
+      // range. That says nothing about the detector and would squash the cells into a corner, so the top then
+      // comes from the cells: well past the 99.9% point. Cells beyond it are drawn, and counted, on the edge.
+      const ranges = per.map((p) => p.range).filter((r) => r > 1 && r < 2 ** 30);
+      const inOrder = Float32Array.from(pooled).sort(), at = (q) => (inOrder.length ? inOrder[Math.floor(q * (inOrder.length - 1))] : 0);
+      const far = Math.min(2 * at(0.9999), 10 * at(0.999));
+      const T = ranges.length ? Math.max(...ranges) : niceCeil(Math.max(1000, far > 0 ? Math.min(far, dmax > 0 ? dmax : far) : 262144));
       let W = 0.5;
       try { W = estimateLogicleW(pooled, T, 4.5, 0); } catch (e) { W = 0.5; }
-      spec = { type: 'logicle', T, W: Math.min(2, Math.max(0.3, Number.isFinite(W) ? W : 0.5)), M: 4.5, A: 0 };
+      W = Math.min(2, Math.max(0.3, Number.isFinite(W) ? W : 0.5));
+      // and there is room for all but the lowest 1% of cells below zero
+      if (!ranges.length) W = roomFor({ T, W, A: 0 }, at(0.01));
+      spec = { type: 'logicle', T, W, M: 4.5, A: 0 };
     } else if (c.kind === 'mass') {
       spec = { type: 'arcsinh', cofactor: 5, max: niceCeil(Math.max(100, dmax * 1.5)), min: -10 };
     } else {
@@ -279,28 +304,88 @@ export function rebuildChannels() {
       const top = pooled.length ? pooled[Math.min(pooled.length - 1, Math.floor(0.999 * pooled.length))] * 1.05 : dmax;
       spec = { type: 'linear', min: c.kind === 'scatter' || !(dmin < 0) ? 0 : -niceCeil(-dmin), max: niceCeil(top > 0 ? Math.min(top, dmax) : dmax) };
     }
-    S.specs[c.name] = normalizeSpec(spec);
-    specCache.set(c.name, { key, spec: S.specs[c.name] });
+    S.auto[c.name] = normalizeSpec(spec);
+    specCache.set(c.name, { key, spec: S.auto[c.name] });
   }
+  for (const c of S.channels) S.specs[c.name] = S.axes[c.name] || S.auto[c.name];
+}
+
+// ---------------------------------------------------------------- the axes
+
+const auto = (name) => makeTransform(S.auto[name]);
+/**
+ * Set how a channel is shown, for every sample (null: back to the automatic axis). This is the view only.
+ * Every gate is tested on the scale it was made on (scalesOf), so no count changes.
+ */
+export function setAxis(ch, spec) {
+  if (spec) S.axes[ch] = normalizeSpec(spec); else delete S.axes[ch];
+  S.specs[ch] = S.axes[ch] || S.auto[ch];
+}
+/** The scales a sample's gate is tested on: those it was drawn on, or the automatic ones for a gate the marmots made. */
+const scalesOf = (s, st) => s.on[st.id] || { x: S.auto[st.x], y: S.auto[st.y] };
+export function gateTf(s, st) { const on = scalesOf(s, st); return [makeTransform(on.x), makeTransform(on.y)]; }
+/** A gate was drawn on the plot as it is shown now. */
+export function drawnHere(s, st) { s.on[st.id] = { x: S.specs[st.x], y: S.specs[st.y] }; }
+
+/**
+ * A gate as it looks on the axes in view: its corners and its outline, in scale values. On other axes than its
+ * own a straight edge bends, and an edge at the end of its own axis, which means "and everything beyond", runs
+ * to the end of the one in view.
+ */
+export function gateInView(poly, st, [ox, oy]) {
+  const vx = tf(st.x), vy = tf(st.y), own = polygonToScale(poly, ox, oy);
+  if (ox.key === vx.key && oy.key === vy.key) return { corners: own, outline: own };
+  const see = (o, from, to) => (o <= 0 ? Math.min(EDGE_LO, to.scale(from.inverse(0))) : o >= 1 ? Math.max(EDGE_HI, to.scale(from.inverse(1))) : to.scale(from.inverse(o)));
+  const show = (p) => [see(p[0], ox, vx), see(p[1], oy, vy)];
+  let box = own;   // what counts is the part on its own axes, where the cells beyond are put on the edge
+  for (const k of [0, 1]) for (const [end, inside] of [[0, (v) => v >= 0], [1, (v) => v <= 1]]) {
+    const out = [];
+    box.forEach((b, i) => {
+      const a = box[(i + box.length - 1) % box.length];
+      if (inside(a[k]) !== inside(b[k])) {
+        const t = (end - a[k]) / (b[k] - a[k]), c = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+        c[k] = end;
+        out.push(c);
+      }
+      if (inside(b[k])) out.push(b);
+    });
+    box = out;
+  }
+  const outline = [], N = 40, near = 1e-6;
+  box.forEach((a, i) => {
+    const b = box[(i + 1) % box.length];
+    outline.push(show(a));
+    for (const t of [near, ...Array.from({ length: N - 1 }, (_, q) => (q + 1) / N), 1 - near]) outline.push(show([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]));
+  });
+  return { corners: own.map(show), outline };
+}
+/** What the axis box shows: the scale in use, whether the user set it, and how far the values go. */
+export function axisOf(ch) {
+  const c = chan(ch), per = S.samples.map((s) => s.parsed.channels[s.index.get(ch)]);
+  return { spec: S.specs[ch], auto: S.auto[ch], own: !!S.axes[ch], kind: c.kind, min: Math.min(...per.map((p) => p.min)), max: Math.max(...per.map((p) => p.max)) };
 }
 
 // ---------------------------------------------------------------- populations
 
-export function scaled(s, ch) {
-  const t = tf(ch);
+/** A channel's values on a scale. Two are kept per channel: one for the view, one for the gates. */
+function scaledOn(s, ch, spec, slot = 'gate') {
+  const t = makeTransform(spec);
   const key = `${t.key}|${madeOf(s, ch)}`;
-  let c = s.scaledCache.get(ch);
+  for (const q of ['gate', 'view']) { const had = s.scaledCache.get(`${q} ${ch}`); if (had && had.key === key) return had.arr; }
+  let c = null;
   if (!c || c.key !== key) {
     const raw = col(s, ch);
     if (!raw) return null;
     c = { key, arr: t.scaleArray(raw) };
-    s.scaledCache.set(ch, c);
+    s.scaledCache.set(`${slot} ${ch}`, c);
   }
   return c.arr;
 }
+export const scaled = (s, ch) => scaledOn(s, ch, S.specs[ch], 'view');
 
-function ctxOf(s) {
-  return { values: (ch) => col(s, ch), scaled: (ch) => scaled(s, ch), transform: (ch) => tf(ch), pop: () => null, N: s.N };
+function ctxOf(s, st) {
+  const on = scalesOf(s, st), spec = (ch) => (ch === st.x ? on.x : on.y);
+  return { values: (ch) => col(s, ch), scaled: (ch) => scaledOn(s, ch, spec(ch)), transform: (ch) => makeTransform(spec(ch)), pop: () => null, N: s.N };
 }
 
 /**
@@ -309,13 +394,13 @@ function ctxOf(s) {
  * path for a gate drawn on a plot: events beyond the end of an axis count as sitting on its edge.
  */
 export function insideGate(s, st, poly, parent) {
-  return evaluateGate({ id: st.id, name: st.name, parent: ROOT, type: 'polygon', x: st.x, y: st.y, polygon: poly }, parent, ctxOf(s));
+  return evaluateGate({ id: st.id, name: st.name, parent: ROOT, type: 'polygon', x: st.x, y: st.y, polygon: poly }, parent, ctxOf(s, st));
 }
 
 /** The same question asked the strict Gating-ML way (no piling up on the axis edge). Only used to report the difference. */
 function insideGateStrict(s, st, poly, parent) {
-  const g = { id: st.id, name: st.name, parent: ROOT, type: 'polygon', x: st.x, y: st.y, polygon: poly, scale: { x: S.specs[st.x], y: S.specs[st.y] } };
-  const ctx = { ...ctxOf(s), scaledWith: (ch) => scaled(s, ch), transformFor: (spec) => makeTransform(spec) };
+  const g = { id: st.id, name: st.name, parent: ROOT, type: 'polygon', x: st.x, y: st.y, polygon: poly, scale: scalesOf(s, st) };
+  const ctx = { ...ctxOf(s, st), scaledWith: (ch, spec) => scaledOn(s, ch, spec), transformFor: (spec) => makeTransform(spec) };
   return evaluateGate(g, parent, ctx);
 }
 
@@ -358,9 +443,9 @@ function thin(idx, max) {
   for (let i = 0; i < max; i++) out[i] = idx[Math.floor(i * step)];
   return out;
 }
+/** Some events' values on the automatic scale, which suggestions are made on. */
 function gather(s, ch, idx) {
-  const a = scaled(s, ch);
-  const out = new Float32Array(idx.length);
+  const out = new Float32Array(idx.length), a = scaledOn(s, ch, S.auto[ch]);
   for (let k = 0; k < idx.length; k++) out[k] = a[idx[k]];
   return out;
 }
@@ -428,12 +513,20 @@ function boxPoly(xs, ys, tx, ty) {
 
 const TOO_FEW = 'Too few cells reach this gate for the marmots to suggest anything. The box is only a placeholder.';
 
+/** How far the heights have to be multiplied for Kestrel's singlet finder, which looks at height / area from 0.03 to 10. */
+function heightFactor(a, h) {
+  const r = [];
+  for (let k = 0; k < a.length; k++) if (a[k] > 0 && h[k] > 0) r.push(Math.log10(h[k] / a[k]));
+  const mid = r.length ? median(r) : 0;
+  return mid < -1.1 || mid > 0.6 ? 10 ** -mid : 1;   // the S8 gives areas a thousand times the heights
+}
+
 function suggest(i) {
   const st = S.steps[i];
   const k = gateKind(st);
   st.kind = k.kind;
   st.axis = k.axis;
-  const tx = tf(st.x), ty = tf(st.y);
+  const tx = auto(st.x), ty = auto(st.y);
   const per = S.samples.map((s) => {
     const idx = thin(parentPop(s, i), SUGGEST_MAX);
     return { s, n: idx.length, xs: gather(s, st.x, idx), ys: gather(s, st.y, idx) };
@@ -444,13 +537,15 @@ function suggest(i) {
     // Kestrel's autoPregate, singlets step only: findSingletRatio finds the ridge of height / area,
     // and autoPregate turns it into a band-shaped polygon in data units.
     const xIsArea = scatterSuffix(st.x) === 'A';
-    const bothLinear = S.specs[st.x].type === 'linear' && S.specs[st.y].type === 'linear';
+    const bothLinear = S.auto[st.x].type === 'linear' && S.auto[st.y].type === 'linear';
     for (const p of per) {
       if (p.n < 50) { fallback(p, TOO_FEW); continue; }
       const cols = { fscA: xIsArea ? p.xs : p.ys, fscH: xIsArea ? p.ys : p.xs };
-      const res = autoPregate(cols, { fscA: xIsArea ? tx : ty, fscH: xIsArea ? ty : tx }, { cells: false, singlets: true, live: false });
+      const tA = xIsArea ? tx : ty, tH = xIsArea ? ty : tx;
+      const by = heightFactor(Array.from(cols.fscA, (v) => tA.inverse(v)), Array.from(cols.fscH, (v) => tH.inverse(v)));
+      const res = autoPregate(cols, { fscA: tA, fscH: by === 1 ? tH : { inverse: (v) => by * tH.inverse(v) } }, { cells: false, singlets: true, live: false });
       if (!res.singlets) { fallback(p, 'The marmots could not find the line of single cells here. Please draw the gate yourself.'); continue; }
-      let poly = res.singlets.polygon.map(([a, h]) => (xIsArea ? [a, h] : [h, a]));
+      let poly = res.singlets.polygon.map(([a, h]) => (xIsArea ? [a, h / by] : [h / by, a]));
       if (bothLinear && poly.length > 4) {
         // On two linear axes the band's edges are straight, so its in-between corners lie on the line
         // between their neighbours. Kestrel's simplifyPolygon drops exactly those, leaving four corners to drag.
@@ -458,8 +553,9 @@ function suggest(i) {
         poly = simplifyPolygon(tagged, 4).map((q) => poly[q[2]]);
       }
       p.s.sug[st.id] = poly;
-      p.s.cut[st.id] = { ratio_low: res.singlets.ratio.lo, ratio_high: res.singlets.ratio.hi, ratio_mode: res.singlets.ratio.mode };
-      p.s.flag[st.id] = res.singlets.kept < 0.5 ? 'Fewer than half of the cells lie on the line of single cells here. Worth a look.' : '';
+      p.s.cut[st.id] = { ratio_low: res.singlets.ratio.lo / by, ratio_high: res.singlets.ratio.hi / by, ratio_mode: res.singlets.ratio.mode / by };
+      p.s.flag[st.id] = res.singlets.kept < 0.5 ? 'Fewer than half of the cells lie on the line of single cells here. Worth a look.'
+        : res.singlets.ratio.hi > 8 * res.singlets.ratio.lo ? 'The line of single cells is very broad here, so this gate may let doublets through. Worth a look.' : '';
     }
     return;
   }
@@ -522,7 +618,7 @@ export function setup(from) {
     suggest(i);
     st.from = drawnOn(st);
     for (const s of S.samples) {
-      if (!s.moved[st.id] || !s.gate[st.id]) { s.gate[st.id] = copyPoly(s.sug[st.id]); s.moved[st.id] = false; }
+      if (!s.moved[st.id] || !s.gate[st.id]) { s.gate[st.id] = copyPoly(s.sug[st.id]); s.moved[st.id] = false; delete s.on[st.id]; }
       setPop(s, i, insideGate(s, st, s.gate[st.id], parentPop(s, i)));
     }
   }
@@ -539,6 +635,8 @@ export function commitGate(i, samples) {
   const st = S.steps[i];
   for (const s of samples) {
     s.moved[st.id] = !samePoly(s.gate[st.id], s.sug[st.id]);
+    if (s.moved[st.id]) s.on[st.id] = scalesOf(s, st);   // it keeps them, also when more files change the automatic ones
+    else delete s.on[st.id];
     setPop(s, i, insideGate(s, st, s.gate[st.id], parentPop(s, i)));
   }
   setup(i + 1);
@@ -566,7 +664,7 @@ export function addGate() {
 export function removeGate(i) {
   const [st] = S.steps.splice(i, 1);
   for (const s of S.samples) {
-    for (const k of ['gate', 'sug', 'flag', 'moved', 'cut']) delete s[k][st.id];
+    for (const k of ['gate', 'sug', 'flag', 'moved', 'cut', 'on']) delete s[k][st.id];
     s.pops.splice(i, 1);
     s.popVer.splice(i, 1);
   }
@@ -577,8 +675,8 @@ export function removeGate(i) {
 export function saveState() {
   return JSON.stringify({
     steps: S.steps.map(({ id, name, x, y, side }) => ({ id, name, x, y, side })), nextId: S.nextId,
-    samples: S.samples.map((s) => ({ name: s.name, gate: s.gate, moved: s.moved })),
-    comp: { mode: S.comp.mode, own: S.comp.own },
+    samples: S.samples.map((s) => ({ name: s.name, gate: s.gate, moved: s.moved, on: s.on })),
+    comp: { mode: S.comp.mode, own: S.comp.own }, axes: S.axes,
   });
 }
 
@@ -591,10 +689,11 @@ export function restoreState(text) {
   S.steps = st.steps.map((t) => ({ ...t, kind: '', axis: '' }));
   S.nextId = st.nextId;
   if (st.comp) { S.comp.mode = st.comp.mode; S.comp.own = st.comp.own; S.comp.ver++; }
+  S.axes = st.axes || {};
   S.started = true;
   for (const was of st.samples) {
     const s = S.samples.find((t) => t.name === was.name);
-    if (s) { s.gate = was.gate; s.moved = was.moved; }
+    if (s) { s.gate = was.gate; s.moved = was.moved; s.on = was.on || {}; }
   }
 }
 
@@ -606,7 +705,6 @@ export function startOrRefresh() {
     if (why) { S.comp.mode = 'off'; S.comp.ver++; S.compNote = `Compensation was switched off. ${why}`; }
   }
   rebuildChannels();
-  if (S.compNote) S.notes.unshift(S.compNote);
   if (!S.samples.length) return;
   if (!S.started) {
     S.started = true;
@@ -700,18 +798,19 @@ export async function buildExport(taken = [], progress = () => {}) {
     what: 'MARMOT gate helper (beta). The cascade of gates as drawn, for every sample.',
     written: new Date().toISOString(),
     engine: `Kestrel (MIT), commit ${KESTREL_COMMIT}, used unchanged`,
-    how_membership_is_tested: 'Each gate is a polygon. Its corners are stored in data units. Corners and events are put on the scale given for each axis (Kestrel makeTransform), events beyond the end of an axis are moved onto its edge (scale value limited to 0..1), and the event is in if it lies inside the polygon with straight edges on that scale (Kestrel evaluateGate, even-odd rule). Each gate only sees the events its predecessor kept. ' + (compInWords() ? 'The gates were drawn on compensated values, and the gated files hold those values.' : 'No compensation is applied.'),
+    how_membership_is_tested: 'Each gate is a polygon. Its corners are stored in data units. Corners and events are put on the scale given for each axis of that sample\'s gate (Kestrel makeTransform), events beyond the end of an axis are moved onto its edge (scale value limited to 0..1), and the event is in if it lies inside the polygon with straight edges on that scale (Kestrel evaluateGate, even-odd rule). Each gate only sees the events its predecessor kept. ' + (compInWords() ? 'The gates were drawn on compensated values, and the gated files hold those values.' : 'No compensation is applied.'),
     compensation: compInWords() ? { applied: compInWords(), how: 'Compensated values are the stored ones times the inverse of the spillover matrix. Rows are the colours that spill, columns the channels they land in.' } : { applied: 'none' },
     samples: S.samples.map((s, k) => ({ ...(compInWords() ? { spillover: { names: matrixOf(s).names, matrix: matrixOf(s).matrix } } : {}), file: s.name, events: s.N, gated_file: names[k], events_kept: s.pops[last].length })),
     gates: S.steps.map((st, i) => ({
       order: i + 1, name: st.name, parent: i ? S.steps[i - 1].name : 'All events',
       x: st.x, y: st.y, x_marker: (chan(st.x) || {}).label || '', y_marker: (chan(st.y) || {}).label || '',
       suggestion_method: { line: 'Kestrel autoPregate (singlets)', cells: 'Kestrel findCells', live: 'Kestrel findLiveThreshold', gap: 'marmot valley between two clouds (Kestrel smooth1d)', none: 'none, box round the middle of the cells' }[st.kind] || st.kind,
-      scale: { x: S.specs[st.x], y: S.specs[st.y] },
+      scale: { x: S.auto[st.x], y: S.auto[st.y] },   // the automatic one, for suggestions. Each sample's gate has its own below
       samples: Object.fromEntries(S.samples.map((s) => {
         const parent = parentPop(s, i);
-        const tx = tf(st.x), ty = tf(st.y);
+        const [tx, ty] = gateTf(s, st);
         const rec = {
+          scale: scalesOf(s, st),
           source: s.moved[st.id] ? 'moved' : 'suggested',
           unsure: s.flag[st.id] && !s.moved[st.id] ? s.flag[st.id] : '',
           vertices: round(s.gate[st.id]),
@@ -731,8 +830,8 @@ export async function buildExport(taken = [], progress = () => {}) {
   // Gating-ML 2.0 of the cascade as drawn on the first sample, written by Kestrel's exportGatingML.
   const s0 = S.samples[0];
   const xml = exportGatingML({
-    gates: S.steps.map((st, i) => ({ id: st.id, name: st.name, parent: i ? S.steps[i - 1].id : ROOT, type: 'polygon', x: st.x, y: st.y, color: '#2E241C', polygon: s0.gate[st.id] })),
-    transforms: S.specs, compensation: compInWords() ? { mode: 'matrix', matrix: { name: 'Compensation', ...matrixOf(s0) } } : { mode: 'none' }, appName: `MARMOT gate helper (Kestrel ${KESTREL_COMMIT}), gates of ${s0.name}`,
+    gates: S.steps.map((st, i) => ({ id: st.id, name: st.name, parent: i ? S.steps[i - 1].id : ROOT, type: 'polygon', x: st.x, y: st.y, color: '#2E241C', polygon: s0.gate[st.id], scale: scalesOf(s0, st) })),
+    transforms: S.auto, compensation: compInWords() ? { mode: 'matrix', matrix: { name: 'Compensation', ...matrixOf(s0) } } : { mode: 'none' }, appName: `MARMOT gate helper (Kestrel ${KESTREL_COMMIT}), gates of ${s0.name}`,
   });
   files.push({ name: 'gates.xml', body: xml, text: true, about: s0.name });
   return files;
