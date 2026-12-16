@@ -94,12 +94,9 @@ function render() {
   const waiting = compWaiting();
   $('steps').innerHTML = !n ? '' : `<button data-comp="1" aria-pressed="${view === 'comp'}"${waiting ? ' title="The files carry a matrix that is not applied"' : ''}>Compensation${compInWords() ? ' on' : waiting ? '<span class="dot"></span>' : ''}</button><i></i>` + S.steps.map((st, i) => `<button data-i="${i}" aria-pressed="${view === 'gate' && i === curStep}">${i + 1}. ${esc(st.name)}</button>`).join('<i></i>')
     + '<button class="add" data-add="1" title="Add another gate after the last one">+ Add a gate</button>';
-  const beside = dock && view === 'gate' && !none, panel = $('comp');
-  if (panel.parentElement !== (beside ? $('work') : $('work').parentElement)) { if (beside) $('work').append(panel); else $('work').after(panel); }
-  $('work').classList.toggle('beside', beside);
-  panel.classList.toggle('docked', beside);
-  panel.classList.toggle('grid', !beside);
-  panel.hidden = view !== 'comp' && !beside;
+  $('comp').hidden = view !== 'comp';
+  $('work').classList.toggle('beside', dock);
+  $('spill').hidden = !dock;
   $('review').hidden = none || view === 'summary';
   $('export').hidden = none || view !== 'summary';
   $('empty').hidden = !none || view === 'comp';
@@ -121,6 +118,7 @@ function render() {
   $('keptPct').textContent = pct(k.after, k.before);
   $('keptTxt').textContent = `of ${parent}, ${num(k.after)} of ${num(k.before)}`;
   $('dock').setAttribute('aria-pressed', String(dock));
+  $('dock').hidden = !matrixOf(s) && !!compBlocks().own;
   const note = $('note'), msg = s.flag[st.id];
   if (msg && !s.moved[st.id]) { note.className = 'note warn'; note.textContent = msg; } else {
     note.className = 'note ok';
@@ -143,7 +141,7 @@ function render() {
     d.poly = polygonToScale(t.gate[st.id], d.tx, d.ty);
     draw(cv, d);
   });
-  if (dock) { followPlot(); renderComp(); }
+  if (dock) renderSpill();
 }
 
 function renderSummary() {
@@ -181,26 +179,23 @@ function renderSummary() {
 // ---------------------------------------------------------------- compensation
 
 let pair = null;   // { from, into }: the square of the matrix on show
-let dock = false, followed = '', shown = '', typing = false;   // dock: the matrix stays beside the gates
-/** Beside a gate, the matrix opens at the pair the gate is drawn on, if it holds both. */
-function followPlot() {
-  const st = S.steps[curStep], m = matrixOf(S.samples[cur]), key = `${st.id}|${st.x}|${st.y}`;
-  if (key === followed) return;
-  followed = key;
-  if (m && m.names.includes(st.x) && m.names.includes(st.y)) pair = { from: st.x, into: st.y };
-}
+let dock = false, listed = '', showAll = false;   // dock: the list of spills stays beside the gates
 const shortChan = (name) => { const c = chan(name); return (c && c.label) || name; };
 const per = (v) => { const t = Math.round(v * 1e4) / 100; return Object.is(t, -0) ? 0 : t; };
 
-function renderComp() {
-  const s = S.samples[cur], mode = S.comp.mode, why = compBlocks(), m = matrixOf(s);
-  for (const b of $('cModes').querySelectorAll('[data-mode]')) {
+function renderModes(why) {
+  for (const b of document.querySelectorAll('[data-mode]')) {
     const k = b.dataset.mode;
-    b.setAttribute('aria-pressed', String(k === mode));
+    b.setAttribute('aria-pressed', String(k === S.comp.mode));
     b.disabled = k !== 'off' && !!why[k];
     b.title = why[k] || '';
   }
-  $('cReset').hidden = !S.comp.own;
+  for (const b of document.querySelectorAll('[data-undo]')) b.hidden = !S.comp.own;
+}
+
+function renderComp() {
+  const s = S.samples[cur], mode = S.comp.mode, why = compBlocks(), m = matrixOf(s);
+  renderModes(why);
   $('cWhich').textContent = mode === 'own' ? 'One matrix for every sample' : m ? `The matrix in ${shortOf(s)}` : '';
   $('cSay').textContent = why.own && why.file ? `${why.file} The marmots leave the values as they are.`
     : mode === 'own' ? 'Your own matrix is applied to every sample. Your original files are not changed.'
@@ -219,47 +214,87 @@ function renderComp() {
     m.matrix.forEach((r, i) => r.forEach((v, j) => { if (i !== j && Math.abs(v) > best) { best = Math.abs(v); pair = { from: names[i], into: names[j] }; } }));
   }
   const f = at(pair.from), t = at(pair.into);
-  let top = 0.02;
-  m.matrix.forEach((r, i) => r.forEach((v, j) => { if (i !== j) top = Math.max(top, Math.abs(v)); }));
-  const tint = (v) => (v ? `background:rgba(${v > 0 ? '192,98,43' : '46,125,121'},${(0.08 + 0.47 * Math.sqrt(Math.abs(v) / top)).toFixed(3)})` : '');
-  const wrap = $('matrix').parentElement, scrolled = [wrap.scrollLeft, wrap.scrollTop];
-  $('matrix').innerHTML = `<thead><tr><th></th>${names.map((n, j) => `<th class="${j === t ? 'on' : ''}" title="${esc(chanLabel(n))}"><span>${esc(shortChan(n))}</span></th>`).join('')}</tr></thead><tbody>`
-    + m.matrix.map((r, i) => `<tr><th class="${i === f ? 'on' : ''}" title="${esc(chanLabel(names[i]))}">${esc(shortChan(names[i]))}</th>${r.map((v, j) => (i === j ? '<td class="me"></td>'
-      : `<td data-f="${i}" data-t="${j}" class="${i === f && j === t ? 'sel' : ''}" style="${tint(v)}" title="${esc(`${shortChan(names[i])} into ${shortChan(names[j])}, ${per(v)}%`)}">${v ? per(v).toFixed(1) : ''}</td>`)).join('')}</tr>`).join('') + '</tbody>';
-  [wrap.scrollLeft, wrap.scrollTop] = scrolled;
-  const now = `${dock && view === 'gate'}|${pair.from}|${pair.into}`;
-  if (now !== shown) {   // another pair: bring its square into view, clear of the names along the edges
-    shown = now;
-    const c = wrap.querySelector('td.sel'), w = wrap.getBoundingClientRect(), r = c.getBoundingClientRect();
-    if (r.left < w.left + 110 || r.right > w.right - 16) wrap.scrollLeft += r.left - w.left - (w.width + 80) / 2;
-    if (r.top < w.top + 96 || r.bottom > w.bottom - 16) wrap.scrollTop += r.top - w.top - (w.height + 80) / 2;
-  }
-  // beside a gate drawn on this very pair, the gate's own plot shows it
-  const st = S.steps[curStep], same = !!st && [st.x, st.y].sort().join() === [pair.from, pair.into].sort().join();
-  $('comp').classList.toggle('same', same && mode !== 'off');
+  const { on, off } = fitMatrix(m, f, t);   // the colours on show, counted along the matrix
+  $('matrix').innerHTML = `<colgroup><col>${on.map(() => '<col>').join('')}</colgroup><thead><tr><th></th>${on.map((j) => `<th class="${j === t ? 'on' : ''}" title="${esc(chanLabel(names[j]))}"><span>${esc(shortChan(names[j]))}</span></th>`).join('')}</tr></thead><tbody>`
+    + on.map((i) => `<tr><th class="${i === f ? 'on' : ''}" title="${esc(chanLabel(names[i]))}">${esc(shortChan(names[i]))}</th>${on.map((j) => { const v = m.matrix[i][j]; return i === j ? '<td class="me"></td>'
+      : `<td data-f="${i}" data-t="${j}" class="${i === f && j === t ? 'sel' : ''}${Math.abs(v) >= 0.0995 ? ' long' : ''}" style="${tint(v)}" title="${esc(`${shortChan(names[i])} into ${shortChan(names[j])}, ${per(v)}%`)}">${v ? per(v).toFixed(1).replace('-', '−') : ''}</td>`; }).join('')}</tr>`).join('') + '</tbody>';
+  $('cHidden').hidden = !off && !showAll;
+  $('cHidden').textContent = showAll ? 'Hide the colours without spill' : `Show the ${off} ${off === 1 ? 'colour' : 'colours'} without spill too`;
   const opts = (sel) => names.map((n) => `<option value="${esc(n)}"${n === sel ? ' selected' : ''} title="${esc(chanLabel(n))}">${esc(shortChan(n))}</option>`).join('');
   $('cFrom').innerHTML = opts(pair.from);
   $('cInto').innerHTML = opts(pair.into);
   $('cWho').innerHTML = S.samples.map((x, i) => `<option value="${i}"${i === cur ? ' selected' : ''}>${esc(shortOf(x))}</option>`).join('');
-  if (!typing) $('cVal').value = per(m.matrix[f][t]);
+  $('cVal').value = per(m.matrix[f][t]);
   $('cVal').disabled = !!compBlocks().own;
   $('cAfterCap').textContent = mode === 'off' ? 'Compensated, if you apply the matrix' : 'Compensated';
-  if (same && dock && view === 'gate' && mode !== 'off') return;
   const v = pairView(s, pair.from, pair.into);
   for (const [id, d] of [['cBefore', v.before], ['cAfter', v.after]]) {
     draw($(id), { big: true, key: `${id}|${cur}|${s.name}|${pair.from}|${pair.into}|${v.tx.key}|${v.ty.key}|${id === 'cAfter' ? madeOf(s, pair.from, true) + madeOf(s, pair.into, true) : ''}`, sx: d[0], sy: d[1], idx: s.root, tx: v.tx, ty: v.ty });
   }
-  $('cNote').style.display = '';
   $('cNote').className = 'note ok';
   $('cNote').textContent = `${shortChan(pair.from)} runs across, ${shortChan(pair.into)} up. When the number is right, cells bright for ${shortChan(pair.from)} alone sit level with the dim ones. If they climb to the right there is spill left, and if they dip too much was taken away.`;
 }
 
+const tint = (v) => (v ? `background:rgba(${v > 0 ? '192,98,43' : '46,125,121'},${(0.08 + 0.47 * Math.sqrt(Math.min(1, Math.abs(v) / 0.1))).toFixed(3)})` : '');
+
+/**
+ * The whole matrix in view, every number in its square. The squares are as big as the window allows, the plots
+ * sit beside it if there is room and below it if not. If a big panel still does not fit, the colours that
+ * neither spill nor are spilt into are left out, and a button brings them back.
+ */
+function fitMatrix(m, f, t) {
+  const SQ = 24, NAMES = 78, page = $('comp'), W = page.clientWidth, EDGE = 34;
+  let on = m.names.map((_, i) => i);
+  const need = (n) => NAMES + SQ * n + EDGE;
+  if (need(on.length) > W - 16 && !showAll) on = on.filter((i) => i === f || i === t || m.matrix.some((r, k) => k !== i && (r[i] || m.matrix[i][k])));
+  const n = on.length, beside = W - need(n) - 14 >= 340;
+  page.classList.toggle('below', !beside);
+  const w = Math.min(38, Math.max(SQ, ((beside ? Math.min(W * 0.66, W - 354) : W - 16) - NAMES - EDGE) / n));
+  page.style.gridTemplateColumns = beside ? `${NAMES + w * n + EDGE}px minmax(0, 1fr)` : '';
+  const tbl = $('matrix'), top = 70, H = beside ? tbl.parentElement.clientHeight : window.innerHeight - 205;   // 205: what stands above it
+  tbl.style.width = `${NAMES + w * n}px`;
+  tbl.style.setProperty('--w', `${w}px`);
+  tbl.style.setProperty('--names', `${NAMES}px`);
+  tbl.style.setProperty('--top', `${top}px`);
+  tbl.style.setProperty('--h', `${Math.min(24, Math.max(14, (H - top - 2) / n))}px`);
+  return { on, off: m.names.length - n };
+}
+
+// The list beside a gate: what spills into its two channels, biggest first, each number there to be changed
+function renderSpill(again = false) {
+  const s = S.samples[cur], st = S.steps[curStep], m = matrixOf(s), why = compBlocks();
+  renderModes(why);
+  const key = [st.x, st.y, cur, S.comp.mode, S.comp.own ? 1 : 0].join('|');
+  if (key === listed && !again) return;   // the rows keep their places while you work on them
+  listed = key;
+  if (!m) { $('spillList').innerHTML = `<p class="caveat">${esc(why.own ? `${why.own} The marmots leave the values as they are.` : `${why.file} You can still make a matrix of your own.`)}</p>`; return; }
+  $('spillList').innerHTML = [st.x, st.y].map((ch) => {
+    const t = m.names.indexOf(ch);
+    if (t < 0) return `<h3>${esc(shortChan(ch))}</h3><p class="caveat">Not in the matrix, so nothing is taken out of it.</p>`;
+    const rows = m.names.map((n, i) => ({ n, i, v: m.matrix[i][t] })).filter((r) => r.i !== t);
+    const put = rows.filter((r) => r.v).sort((a, b) => Math.abs(b.v) - Math.abs(a.v)), rest = rows.filter((r) => !r.v);
+    return `<h3>Into ${esc(shortChan(ch))}</h3>${put.map((r) => spillRow(r.n, ch, r.v)).join('')}${put.length ? '' : '<p class="caveat">Nothing yet.</p>'}`
+      + (why.own ? '' : `<select class="more" data-into="${esc(ch)}" aria-label="Add a colour that spills into ${esc(shortChan(ch))}"><option value="">+ Add a colour</option>${rest.map((r) => `<option value="${esc(r.n)}">${esc(shortChan(r.n))}</option>`).join('')}</select>`);
+  }).join('');
+}
+const spillRow = (from, into, v) => `<label class="srow"><span title="${esc(chanLabel(from))}">${esc(shortChan(from))}</span><input type="number" step="0.1" value="${per(v)}" data-from="${esc(from)}" data-into="${esc(into)}" style="${tint(v)}"${compBlocks().own ? ' disabled' : ''}>%</label>`;
+
+/** A number was typed: put it in the matrix. Returns what is wrong with it, or ''. */
+function takeSpill(from, into, v) {
+  if (!Number.isFinite(v)) return 'That is not a number, so the matrix is as it was.';
+  try { editSpill(from, into, v / 100, S.samples[cur]); } catch (err) { return 'With that number the matrix can no longer be worked out, so it is as it was.'; }
+  exported = null;
+  listed = [S.steps[curStep]?.x, S.steps[curStep]?.y, cur, 'own', 1].join('|');
+  return '';
+}
+
 const compDo = (fn, where) => safe((e) => { exported = null; fn(e); render(); }, where);
-$('cModes').addEventListener('click', compDo((e) => {
+document.querySelectorAll('[data-mode], [data-undo]').forEach((el) => el.addEventListener('click', compDo((e) => {
   const b = e.target.closest('button');
   if (b && b.dataset.mode) setCompMode(b.dataset.mode, S.samples[cur]);
-  else if (b) resetOwn();
-}, 'changing the compensation'));
+  else if (b && b.dataset.undo) { resetOwn(); listed = ''; }
+}, 'changing the compensation')));
+$('cHidden').addEventListener('click', safe(() => { showAll = !showAll; render(); }, 'showing every colour'));
 $('matrix').addEventListener('click', compDo((e) => { const c = e.target.closest('td[data-f]'), m = matrixOf(S.samples[cur]); if (c) pair = { from: m.names[+c.dataset.f], into: m.names[+c.dataset.t] }; }, 'choosing a pair'));
 for (const [id, k, o] of [['cFrom', 'from', 'into'], ['cInto', 'into', 'from']]) {
   $(id).addEventListener('change', compDo((e) => { const was = pair[k]; pair[k] = e.target.value; if (pair[o] === pair[k]) pair[o] = was; }, 'choosing a pair'));
@@ -267,28 +302,42 @@ for (const [id, k, o] of [['cFrom', 'from', 'into'], ['cInto', 'into', 'from']])
 $('cWho').addEventListener('change', compDo((e) => { cur = +e.target.value; }, 'choosing a sample'));
 // The plots and the gates follow while you type or hold an arrow key, at most once per repaint
 let queued = 0;
-$('cVal').addEventListener('input', safe((e) => {
-  if (queued || !Number.isFinite(e.target.valueAsNumber)) return;
-  queued = setTimeout(safe(() => {
+const live = (el, where, from, into) => {
+  el.addEventListener('input', safe((e) => {
+    const box = e.target;
+    if (queued || box.type !== 'number') return;
+    queued = setTimeout(safe(() => {
+      queued = 0;
+      if (!Number.isFinite(box.valueAsNumber) || takeSpill(from(box), into(box), box.valueAsNumber)) return;   // the note comes when you are done typing
+      const typed = box.value;
+      render();
+      if (box.value !== typed) box.value = typed;   // "1." on its way to "1.5"
+    }, 'following the matrix'), 30);
+  }, 'changing the matrix'));
+  el.addEventListener('change', safe((e) => {
+    const box = e.target;
+    if (box.type !== 'number') return;
+    clearTimeout(queued);
     queued = 0;
-    const v = $('cVal').valueAsNumber;
-    if (!Number.isFinite(v)) return;
-    try { editSpill(pair.from, pair.into, v / 100, S.samples[cur]); } catch (err) { return; }   // the note comes when you are done typing
-    exported = null;
-    typing = true;
-    try { render(); } finally { typing = false; }
-  }, 'following the matrix'), 30);
-}, 'changing the matrix'));
-$('dock').addEventListener('click', safe(() => { dock = !dock; followed = ''; clearTimeout(queued); queued = 0; render(); }, 'showing the matrix'));
-$('cVal').addEventListener('change', safe((e) => {
-  clearTimeout(queued);
-  queued = 0;
-  const v = e.target.valueAsNumber;
-  let bad = Number.isFinite(v) ? '' : 'That is not a number, so the matrix is as it was.';
-  if (!bad) try { editSpill(pair.from, pair.into, v / 100, S.samples[cur]); exported = null; } catch (err) { bad = 'With that number the matrix can no longer be worked out, so it is as it was.'; }
-  render();
-  if (bad) { $('cNote').style.display = 'block'; $('cNote').className = 'note warn'; $('cNote').textContent = bad; }
-}, 'changing the matrix'));
+    const bad = takeSpill(from(box), into(box), box.valueAsNumber), m = matrixOf(S.samples[cur]);
+    render();
+    if (m) { const v = m.matrix[m.names.indexOf(from(box))][m.names.indexOf(into(box))]; box.value = per(v); if (box.dataset.from) box.style.cssText = tint(v); }
+    $(where).hidden = !bad;
+    $(where).textContent = bad;
+  }, 'changing the matrix'));
+};
+live($('cVal'), 'cBad', () => pair.from, () => pair.into);
+live($('spillList'), 'spillBad', (b) => b.dataset.from, (b) => b.dataset.into);
+$('spillList').addEventListener('change', safe((e) => {   // another colour for the list, to be given its number
+  const p = e.target;
+  if (!p.classList.contains('more') || !p.value) return;
+  p.insertAdjacentHTML('beforebegin', spillRow(p.value, p.dataset.into, 0));
+  p.querySelector(`option[value="${CSS.escape(p.value)}"]`).remove();
+  p.value = '';
+  p.previousElementSibling.querySelector('input').select();
+}, 'adding a colour'));
+$('spillAll').addEventListener('click', safe(() => { view = 'comp'; const m = matrixOf(S.samples[cur]), st = S.steps[curStep]; if (m && m.names.includes(st.x) && m.names.includes(st.y)) pair = { from: st.x, into: st.y }; render(); }, 'showing the matrix'));
+$('dock').addEventListener('click', safe(() => { dock = !dock; listed = ''; render(); }, 'showing the spills'));
 
 function changed(list) { exported = null; commitGate(curStep, list); render(); }
 
