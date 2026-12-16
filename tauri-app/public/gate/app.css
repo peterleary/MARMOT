@@ -201,3 +201,13 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .tick { display: inline-block; box-sizing: border-box; width: 14px; height: 14px; margin-right: 7px; vertical-align: -2px; border: 1.5px solid var(--faint); border-radius: 3px; font: 700 11px/11px system-ui, sans-serif; text-align: center; color: #fff; }
 [aria-pressed="true"] > .tick { border-color: var(--teal); background: var(--teal); }
 [aria-pressed="true"] > .tick::before { content: "✓"; }
+
+/* undo, and the list of what you did */
+.undo { position: relative; display: flex; flex: none; }
+.undo .go { font-weight: 500; }
+#undo { border-radius: 6px 0 0 6px; }
+#undoMore { border-radius: 0 6px 6px 0; border-left: 0; padding: 8px 10px; }
+#undoList { position: absolute; top: calc(100% + 6px); right: 0; z-index: 5; width: 340px; max-height: min(420px, 60vh); overflow-y: auto; padding: 6px; box-shadow: 0 8px 24px rgba(46, 36, 28, 0.16); }
+#undoList button { display: block; width: 100%; text-align: left; border-color: transparent; padding: 7px 10px; overflow-wrap: anywhere; }
+#undoList button.ahead { color: var(--faint); }
+#undoList button.ahead::after { content: " (undone)"; }

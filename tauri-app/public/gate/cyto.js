@@ -189,12 +189,14 @@ export function resetOwn() { S.comp.own = null; S.comp.mode = compBlocks().file 
  * After the matrix changed: new scales, new suggestions, new counts, from the first gate drawn on a channel
  * that changed. The gates before it see the same numbers as before. Gates you moved stay where you put them.
  */
-export function settleComp() {
-  if (!S.comp.stale) return;
-  S.comp.stale = false;
-  rebuildChannels();
-  const from = S.steps.findIndex((st) => st.from !== drawnOn(st));
-  if (from >= 0) setup(from);
+export function settleComp(upTo = S.steps.length) {
+  if (S.comp.stale) {
+    S.comp.stale = false;
+    rebuildChannels();
+    const from = S.steps.findIndex((st) => st.from !== drawnOn(st));
+    if (from >= 0) upTo = Math.min(upTo, from);
+  }
+  if (upTo < S.steps.length) setup(upTo);
 }
 /** What a gate's two axes are made of: their scales, and in every sample the parts of their values. */
 const drawnOn = (st) => [st.x, st.y].map((ch) => [auto(ch).key, ...S.samples.map((s) => `${s.id}:${madeOf(s, ch)}`)].join(';')).join('&');
@@ -414,11 +416,12 @@ export const parentPop = (s, i) => (i > 0 ? s.pops[i - 1] : s.root);
 export const parentVer = (s, i) => (i > 0 ? s.popVer[i - 1] : 0);
 export const kept = (s, i) => ({ before: parentPop(s, i).length, after: s.pops[i].length });
 
+let popNo = 0;   // every new set of cells gets a number never used before, also when gates come and go
 function setPop(s, i, arr) {
   const old = s.pops[i];
   let same = !!old && old.length === arr.length;
   if (same) for (let k = 0; k < arr.length; k++) if (old[k] !== arr[k]) { same = false; break; }
-  if (!same) { s.pops[i] = arr; s.popVer[i] = (s.popVer[i] || 0) + 1; }
+  if (!same) { s.pops[i] = arr; s.popVer[i] = ++popNo; }
 }
 
 // ---------------------------------------------------------------- where the marmots would draw a gate
@@ -700,6 +703,34 @@ export function saveState() {
     samples: S.samples.map((s) => ({ name: s.name, gate: s.gate, moved: s.moved, on: s.on })),
     comp: { mode: S.comp.mode, own: S.comp.own }, axes: S.axes, everyone: S.everyone,
   });
+}
+
+/** What undo needs: the gates, and which of them are the user's own in which sample. The rest the marmots can draw again. */
+export function keepGates() {
+  return {
+    steps: S.steps.map(({ id, name, x, y, side }) => ({ id, name, x, y, side })),
+    samples: S.samples.map((s) => ({ id: s.id, gates: Object.fromEntries(S.steps.filter((st) => s.moved[st.id]).map((st) => [st.id, { poly: copyPoly(s.gate[st.id]), on: s.on[st.id] }])) })),
+    comp: { mode: S.comp.mode, own: S.comp.own },   // a matrix is never changed in place, so it need not be copied
+  };
+}
+/** Put back what keepGates kept, and recount from the first gate that differs. */
+export function putGates(k) {
+  const now = keepGates(), sees = (w, i) => w.steps[i] && JSON.stringify([w.steps[i].id, w.steps[i].x, w.steps[i].y, w.steps[i].side, w.samples.map((s) => s.gates[w.steps[i].id] || 0)]);
+  let from = 0;
+  while (from < k.steps.length && sees(now, from) === sees(k, from)) from++;
+  const had = new Map(S.steps.map((st) => [st.id, st]));
+  S.steps = k.steps.map((t) => Object.assign(had.get(t.id) || { kind: '', axis: '' }, t));
+  for (const s of S.samples) {
+    const own = k.samples.find((t) => t.id === s.id).gates;
+    for (const id of had.keys()) if (!S.steps.some((st) => st.id === id)) for (const p of ['gate', 'sug', 'flag', 'moved', 'cut', 'on']) delete s[p][id];
+    for (const { id } of S.steps.slice(from)) {
+      s.moved[id] = !!own[id];
+      if (own[id]) { s.gate[id] = copyPoly(own[id].poly); s.on[id] = own[id].on; } else delete s.on[id];
+    }
+    s.pops.length = s.popVer.length = Math.min(s.pops.length, from);   // the gates after this may be others now
+  }
+  if (k.comp.mode !== S.comp.mode || k.comp.own !== S.comp.own) { Object.assign(S.comp, k.comp); compTouched(); }
+  settleComp(from);
 }
 
 /**

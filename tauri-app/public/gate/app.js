@@ -4,6 +4,7 @@
 import { polygonToScale } from './vendor/kestrel/src/core/gates.js';
 import { vertexFromScale, translateGeometry, pointInPolygon, distToSegment } from './vendor/kestrel/src/core/gate-geometry.js';
 import { S, addSample, startOrRefresh, commitGate, redoGate, addGate, removeGate, kept, parentPop, parentVer, scaled, tf, chanLabel, insideGate, copyPoly, buildExport, saveState, restoreState, matrixOf, compBlocks, matricesDiffer, compWaiting, compInWords, setCompMode, editSpill, resetOwn, settleComp, pairView, madeOf, chan, setAxis, axisOf, roomFor, gateTf, drawnHere, gateInView, shareGate, shareWithNew, samePoly, markers } from './cyto.js';
+import { past, canUndo, canRedo, startHistory, note as noteChange, goTo } from './history.js';
 import { draw, frame, mapper, clearPlotCache } from './plot.js';
 
 const LIVE_COUNT_MAX = 200000;   // above this many cells the percentage waits for you to let go of the mouse
@@ -85,6 +86,7 @@ const shortOf = (s) => shorts[S.samples.indexOf(s)] || s.stem;
 function render() {
   if (drawing) stopDrawing();
   drag = null;
+  noteChange((id) => { const s = S.samples.find((t) => t.id === id); return s ? shortOf(s) : ''; });
   if ($('box').open) return renderComp();   // the page underneath catches up when the matrix is closed
   settleComp();
   const n = S.samples.length;
@@ -103,6 +105,7 @@ function render() {
   $('steps').innerHTML = !n ? '' : S.steps.map((st, i) => `<button data-i="${i}" aria-pressed="${view === 'gate' && i === curStep}">${i + 1}. ${esc(st.name)}</button>`).join('<i></i>')
     + '<button class="add" data-add="1" title="Add another gate after the last one">+ Add a gate</button>';
   $('dock').hidden = none || view !== 'gate';
+  renderUndo();
   $('dock').innerHTML = `Compensation${compInWords() ? ' on' : compWaiting() ? '<span class="dot" title="Your files carry a matrix that is not applied"></span>' : ''}`;
   $('work').classList.toggle('beside', dock);
   $('spill').hidden = !dock;
@@ -163,6 +166,20 @@ function render() {
     draw(cv, d);
   });
   if (dock) renderSpill();
+}
+
+/** The button, and the list while it is open: the latest change on top, and where you are marked. */
+function renderUndo() {
+  const { list, at } = past(), box = $('undoList');
+  $('undoBox').hidden = list.length < 2;
+  if (list.length < 2) showUndo(false);
+  $('undo').disabled = !canUndo();
+  $('undo').title = canUndo() ? `Undo: ${list[at].says}` : 'Nothing left to undo';
+  if (!box.hidden) box.innerHTML = list.map((h, i) => `<button data-i="${i}" class="${i > at ? 'ahead' : ''}" aria-pressed="${i === at}">${esc(h.says)}</button>`).reverse().join('');
+}
+function showUndo(open) {
+  $('undoList').hidden = !open;
+  $('undoMore').setAttribute('aria-expanded', String(open));
 }
 
 function renderSummary() {
@@ -528,6 +545,36 @@ $('note').addEventListener('click', safe((e) => {
   render();
 }, 'choosing the pair'));
 
+// Undo. Going back shows the gate it happened to, or you would not see what changed.
+function travel(i) {
+  if (drag || $('box').open) return;
+  if (drawing) stopDrawing();
+  exported = null;
+  peek = null;
+  const here = S.steps[curStep] && S.steps[curStep].id, gate = goTo(i);
+  const to = S.steps.findIndex((st) => st.id === gate), stay = S.steps.findIndex((st) => st.id === here);
+  curStep = to >= 0 ? to : stay >= 0 ? stay : Math.min(curStep, Math.max(0, S.steps.length - 1));
+  listed = '';
+  render();
+}
+$('undo').addEventListener('click', safe(() => travel(past().at - 1), 'undoing'));
+$('undoMore').addEventListener('click', safe(() => { showUndo($('undoList').hidden); renderUndo(); }, 'showing what you did'));
+$('undoList').addEventListener('click', safe((e) => { const b = e.target.closest('button'); if (b) travel(+b.dataset.i); }, 'going back'));
+window.addEventListener('pointerdown', (e) => { if (!e.target.closest('#undoBox')) showUndo(false); });
+const typing = (el) => !!el && (el.tagName === 'INPUT' && el.type !== 'range');   // a box you are typing in has its own undo
+window.addEventListener('keydown', safe((e) => {
+  const k = e.key.toLowerCase(), again = (k === 'z' && e.shiftKey) || (k === 'y' && !MAC);
+  if (!(MAC ? e.metaKey : e.ctrlKey) || e.altKey || (k !== 'z' && !again) || typing(e.target) || $('box').open) return;
+  e.preventDefault();
+  if (drag) return;
+  if (drawing) {   // the last corner
+    if (again) return;
+    drawing.pts.pop();
+    if (drawing.pts.length) sketch(); else { stopDrawing(); render(); }
+  } else if (again ? canRedo() : canUndo()) travel(past().at + (again ? 1 : -1));
+}, 'undoing'));
+$('undoHelp').textContent = MAC ? '⌘Z' : 'Ctrl+Z';
+
 // ---------------------------------------------------------------- the mouse on the big plot
 // Drag a corner, or drag inside the gate to move all of it; double-click an edge to add a corner, a corner
 // to remove it. All of it happens on the display scale and goes back to data units through Kestrel
@@ -577,6 +624,7 @@ window.addEventListener('keydown', safe((e) => {
   if (e.key !== 'Escape') return;
   e.preventDefault();
   if ($('box').open) $('box').close();
+  else if (!$('undoList').hidden) showUndo(false);
   else if (drag) { S.samples[cur].gate[S.steps[curStep].id] = drag.was; drag = null; render(); }
   else if (drawing) { stopDrawing(); render(); }
   else if (axis) { axis = ''; renderAxis(); }
@@ -740,6 +788,7 @@ async function loadFiles(files, state = null) {   // File objects, read one at a
   if (state && S.samples.length) restoreState(state);
   startOrRefresh();
   if (!state) shareWithNew(before);
+  startHistory(state ? 'The gates as you left them' : before.length ? 'The gates when you added files' : 'The gates as the marmots drew them');
   render();
   for (const e of failed) window.showError(e, 'reading a file');
 }
