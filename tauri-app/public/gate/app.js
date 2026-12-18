@@ -597,6 +597,8 @@ $('toAll').addEventListener('click', safe(() => {
 // Flying through the markers: Cmd (or Ctrl) with J for the next and K for the one before, Shift for the other
 // axis. It only looks. The gate keeps its own channels until you draw on the pair in view, or say to use it.
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+// Which key, in small letters. A browser filling in a text box sends a key event with no key at all.
+const keyOf = (e) => (typeof e.key === 'string' ? e.key.toLowerCase() : '');
 const isMarker = (ch) => markers().some((c) => c.name === ch);
 let steps = 0, flying = 0;
 function fly(by, shift) {
@@ -609,7 +611,7 @@ function fly(by, shift) {
   render();
 }
 window.addEventListener('keydown', safe((e) => {
-  const k = e.key.toLowerCase();
+  const k = keyOf(e);
   if (!(MAC ? e.metaKey : e.ctrlKey) || e.altKey || (k !== 'j' && k !== 'k')) return;
   e.preventDefault();   // also while there is nothing to do, or the browser's own shortcut answers
   if (!S.samples.length || !S.steps.length || view !== 'gate' || drawing || drag || $('box').open) return;
@@ -645,7 +647,7 @@ $('undoList').addEventListener('click', safe((e) => { const b = e.target.closest
 window.addEventListener('pointerdown', (e) => { if (!e.target.closest('#undoBox')) showUndo(false); });
 const typing = (el) => !!el && (el.tagName === 'INPUT' && el.type !== 'range');   // a box you are typing in has its own undo
 window.addEventListener('keydown', safe((e) => {
-  const k = e.key.toLowerCase(), again = (k === 'z' && e.shiftKey) || (k === 'y' && !MAC);
+  const k = keyOf(e), again = (k === 'z' && e.shiftKey) || (k === 'y' && !MAC);
   if (!(MAC ? e.metaKey : e.ctrlKey) || e.altKey || (k !== 'z' && !again) || typing(e.target) || $('box').open) return;
   e.preventDefault();
   if (drag) return;
